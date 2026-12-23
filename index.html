@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Free n8n Web3 Compliance Workflows: OFAC Screening, Wallet &amp; RPC Watchdog</title>
+<meta name="description" content="Free MIT-licensed n8n workflows for crypto teams: OFAC sanctions screening webhook, Solana/EVM RPC and wallet watchdog, FDA and ClinicalTrials.gov monitor, plus a dry-run validator. Core nodes only, no paid APIs.">
+<link rel="canonical" href="https://quixilver777.github.io/n8n-web3-compliance-workflows/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Free n8n Web3 Compliance &amp; Ops Workflows">
+<meta property="og:description" content="OFAC sanctions screening, wallet and RPC monitoring, and regulatory change digests for n8n. Free, MIT licensed, core nodes only.">
+<meta property="og:url" content="https://quixilver777.github.io/n8n-web3-compliance-workflows/">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#0b1020">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"n8n Web3 Compliance & Ops Workflows","description":"Free MIT-licensed n8n workflows for OFAC sanctions screening, Solana/EVM RPC and wallet monitoring, and FDA / ClinicalTrials.gov change monitoring.","codeRepository":"https://github.com/QuiXilver777/n8n-web3-compliance-workflows","programmingLanguage":"JSON","license":"https://opensource.org/licenses/MIT","runtimePlatform":"n8n"}
+</script>
+<style>
+:root{--bg:#0b1020;--card:#141b33;--line:#243056;--text:#e8ecf5;--muted:#9aa6c3;--link:#93c5fd;--accent:#3b82f6;--ok:#4ade80}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;line-height:1.55}
+a{color:var(--link)}
+header,main,footer{max-width:980px;margin:0 auto;padding:0 20px}
+header{padding-top:40px;padding-bottom:8px}
+.eyebrow{color:var(--muted);font-size:.9rem;letter-spacing:.04em;text-transform:uppercase}
+h1{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.2;margin:8px 0 12px}
+h2{font-size:1.35rem;margin:40px 0 12px}
+h3{font-size:1.1rem;margin:0 0 6px}
+.lead{font-size:1.1rem;color:#c9d3ea;max-width:760px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.badges span{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:4px 12px;font-size:.85rem;color:#c9d3ea}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0}
+.btn{display:inline-block;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer;font-size:.95rem}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.small{padding:6px 12px;font-size:.88rem;font-weight:500}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.card p{margin:6px 0 12px;color:#c9d3ea}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.muted{color:var(--muted)}
+ol.steps li{margin:6px 0}
+pre{background:#070b17;border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:.85rem}
+.arch{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:stretch}
+.arch .box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:.92rem}
+.arch .box b{display:block;margin-bottom:4px}
+.price{font-size:1.8rem;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:.95rem}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+footer{padding:32px 20px 48px;color:var(--muted);font-size:.9rem}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1f2a4d;border:1px solid var(--line);padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .25s;pointer-events:none}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div class="eyebrow">n8n workflow templates &middot; MIT license</div>
+  <h1>Free n8n workflows for Web3 compliance, wallet monitoring and regulatory alerts</h1>
+  <p class="lead">Ready-to-import n8n workflows for teams running crypto treasuries, payout bots or AI agents on <b>Base, Ethereum and Solana</b>: screen names and wallet addresses against the official OFAC sanctions list, watch RPC health and wallet balances, and get daily digests of FDA and ClinicalTrials.gov changes.</p>
+  <div class="badges"><span>Core n8n nodes only</span><span>No community nodes</span><span>No paid APIs or credentials to start</span><span>Fails closed</span><span>Never holds keys or signs transactions</span><span>Tested on n8n 2.49.9</span></div>
+  <div class="cta">
+    <a class="btn primary" href="#free">Get the free workflows</a>
+    <a class="btn" href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows">View on GitHub</a>
+    <a class="btn" href="#bundle">$49 production bundle</a>
+  </div>
+</header>
+
+<main>
+<section id="free">
+  <h2>Free workflows</h2>
+  <div class="grid">
+    <article class="card">
+      <h3>OFAC Sanctions Compliance Webhook</h3>
+      <p>A <code>POST</code> webhook that screens names and crypto wallet addresses against the official U.S. Treasury OFAC SDN list, its aliases and the digital-currency addresses OFAC publishes (ETH, USDC, USDT, BTC, SOL, TRX and more). Returns <code>hit</code>, <code>review</code>, <code>clear</code> or <code>unavailable</code>, keeps hashed audit records, alerts Slack or Discord on hits, and fails closed (503, never <code>clear</code>) if the list can't be loaded.</p>
+      <div class="actions">
+        <a class="btn small primary" href="workflows/ofac-sanctions-compliance-webhook.json" download>Download JSON</a>
+        <button class="btn small" data-copy="workflows/ofac-sanctions-compliance-webhook.json">Copy JSON</button>
+        <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/blob/main/docs/ofac-sanctions-compliance-webhook.md">Docs</a>
+      </div>
+    </article>
+    <article class="card">
+      <h3>Solana / EVM RPC &amp; Wallet Watchdog</h3>
+      <p>Every 15 minutes: RPC health and failover, wrong chain IDs, slow or stalled chains, native and token balances, balance drops, outgoing-transaction bursts, minimum balances and 24-hour spend caps. Alerts on change, persistence or recovery.</p>
+      <div class="actions">
+        <a class="btn small primary" href="workflows/solana-evm-rpc-wallet-watchdog.json" download>Download JSON</a>
+        <button class="btn small" data-copy="workflows/solana-evm-rpc-wallet-watchdog.json">Copy JSON</button>
+        <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/blob/main/docs/solana-evm-rpc-wallet-watchdog.md">Docs</a>
+      </div>
+    </article>
+    <article class="card">
+      <h3>FDA Recalls, Adverse Events &amp; ClinicalTrials.gov Monitor</h3>
+      <p>Daily digest of new FDA drug recalls (Class I separated), FAERS serious adverse-event spikes for watched drugs, and ClinicalTrials.gov study updates, with dedupe so you only hear about changes.</p>
+      <div class="actions">
+        <a class="btn small primary" href="workflows/fda-clinicaltrials-regulatory-monitor.json" download>Download JSON</a>
+        <button class="btn small" data-copy="workflows/fda-clinicaltrials-regulatory-monitor.json">Copy JSON</button>
+        <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/blob/main/docs/fda-clinicaltrials-regulatory-monitor.md">Docs</a>
+      </div>
+    </article>
+    <article class="card">
+      <h3>Dry-Run Validator</h3>
+      <p>A read-only self-test: confirms the OFAC lists download, known listed addresses and names are detected, clean samples are clear, RPCs respond, and openFDA / ClinicalTrials.gov respond. Run it to check your n8n instance can reach everything.</p>
+      <div class="actions">
+        <a class="btn small primary" href="workflows/dry-run-validator.json" download>Download JSON</a>
+        <button class="btn small" data-copy="workflows/dry-run-validator.json">Copy JSON</button>
+        <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/blob/main/docs/dry-run-validator.md">Docs</a>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section id="install">
+  <h2>Import into n8n</h2>
+  <ol class="steps">
+    <li>Download a workflow JSON above, or copy it to your clipboard.</li>
+    <li>In n8n, open <b>Workflows</b>, click the <b>...</b> menu (top right) and choose <b>Import from File</b>. Or paste the copied JSON onto the canvas.</li>
+    <li>Open the workflow's <b>Settings</b> node (for example <b>Screening Settings</b>) and replace any <code>YOUR_</code> placeholders with your own addresses.</li>
+    <li>Optional: paste a Slack incoming-webhook or Discord channel webhook URL into the <code>*_webhook_url</code> settings for alerts.</li>
+    <li>For webhook workflows, set <b>Authentication</b> to <i>Header Auth</i> so only your systems can call them.</li>
+    <li>Run it manually once, then activate it (in n8n 2.x, publish it).</li>
+  </ol>
+  <p class="muted">Example OFAC screen:</p>
+<pre><code>curl -s -X POST https://YOUR-N8N/webhook/ofac-screen -H 'content-type: application/json' \
+  -d '{"names":["Lazarus Group","John Smith"],"addresses":["0x098B716B8Aaf21512996dC57EB0615e2383E2f96"]}'</code></pre>
+  <p class="muted">Expect <code>hit</code> for "Lazarus Group" and the listed Ethereum address, and <code>clear</code> for "John Smith".</p>
+</section>
+
+<section id="architecture">
+  <h2>How it fits together</h2>
+  <div class="arch">
+    <div class="box"><b>Public data</b>U.S. Treasury OFAC SDN downloads, public or your own RPC endpoints (Base, Ethereum, Solana), openFDA, ClinicalTrials.gov v2.</div>
+    <div class="box"><b>Your n8n</b>Scheduled or webhook workflows screen, monitor and dedupe. State is kept in n8n workflow static data.</div>
+    <div class="box"><b>Your systems</b>Payout bots, treasury tooling or AI agents call the screening webhook and act on <code>hit</code> / <code>review</code> / <code>clear</code>.</div>
+    <div class="box"><b>Alerts</b>Slack, Discord or your own HTTPS endpoint, only when something changes.</div>
+  </div>
+  <p class="muted">Nothing here holds private keys, signs or sends transactions. Sanctions screening covers the OFAC SDN list and its aliases, not the Consolidated (non-SDN) lists; a person should review hits and possible matches. Not legal, medical or regulatory advice.</p>
+</section>
+
+<section id="bundle">
+  <h2>Production bundle: Web3/AI-ops Guardrail Kit ($49)</h2>
+  <div class="card">
+    <div class="price">$49 <span class="muted" style="font-size:1rem;font-weight:400">one-time, paid in USDC on Base</span></div>
+    <p>The <b>Autonomous Agent Spend-Cap, Compliance &amp; Incident Guardrail Kit</b> packages production-grade versions for teams that gate payouts:</p>
+    <table>
+      <tr><th>Workflow</th><th>What it adds</th></tr>
+      <tr><td><b>01 OFAC pre-flight payout gate</b></td><td>Your payout flow calls it before sending funds. Returns <code>ALLOW</code> only when every name and address is clear; hits, possible matches and screening outages return <code>BLOCK</code> (fails closed), with hashed audit records.</td></tr>
+      <tr><td><b>02 Wallet, spend-cap &amp; RPC watchdog</b></td><td>Balance drops, outgoing bursts, minimum balances, rolling 24-hour spend caps and RPC failover across chains.</td></tr>
+      <tr><td><b>03 Daily executive digest</b></td><td>RPC health per chain, wallet balances and changes, and changes to the OFAC digital-currency address set.</td></tr>
+      <tr><td><b>04 Dry-run validator sub-workflow</b></td><td>The same read-only self-test as the free validator, wired in for pre-deployment checks.</td></tr>
+    </table>
+    <p class="muted"><b>Try before you buy:</b> run the free <a href="workflows/dry-run-validator.json" download>dry-run validator</a> first to confirm your n8n instance can reach the data sources.</p>
+    <p class="muted">Checkout: no account, no sign-up, no KYC. You get an exact amount (49 USDC plus a few micro-USDC that identify your order); send exactly that in native USDC on Base, paste the transaction hash, and after 5 confirmations the kit ZIP downloads. The link stays valid for 30 days. Payment goes directly to the seller's wallet.</p>
+    <div class="cta"><a class="btn primary" href="https://n8n-kit-checkout.revenue-agent-jw.workers.dev/">Buy the $49 kit with USDC on Base</a></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Free workflows released under the <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/blob/main/LICENSE">MIT License</a>. Source: <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows">github.com/QuiXilver777/n8n-web3-compliance-workflows</a>. Support: <a href="https://github.com/QuiXilver777/n8n-web3-compliance-workflows/issues">GitHub Issues</a>.</p>
+</footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+(function(){
+  var toast=document.getElementById("toast"),t;
+  function show(msg){toast.textContent=msg;toast.classList.add("show");clearTimeout(t);t=setTimeout(function(){toast.classList.remove("show");},2200);}
+  document.querySelectorAll("[data-copy]").forEach(function(btn){
+    btn.addEventListener("click",function(){
+      fetch(btn.getAttribute("data-copy")).then(function(r){if(!r.ok)throw new Error(r.status);return r.text();}).then(function(text){
+        JSON.parse(text);
+        if(navigator.clipboard&&window.isSecureContext){return navigator.clipboard.writeText(text);}
+        var ta=document.createElement("textarea");ta.value=text;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();
+      }).then(function(){show("Workflow JSON copied. Paste it onto the n8n canvas.");})
+      .catch(function(){show("Couldn't copy. Use Download JSON instead.");});
+    });
+  });
+})();
+</script>
+</body>
+</html>

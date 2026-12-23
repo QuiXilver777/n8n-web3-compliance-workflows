@@ -6,6 +6,8 @@ Free, ready-to-import [n8n](https://n8n.io) workflows for teams running crypto t
 - Free public data only: U.S. Treasury OFAC downloads, public RPC endpoints, openFDA, ClinicalTrials.gov v2.
 - Built and tested locally on n8n 2.49.9. MIT licensed.
 
+**Landing page:** https://quixilver777.github.io/n8n-web3-compliance-workflows/
+
 ## Free workflows
 
 | Workflow | What it does | Import file | Docs |
