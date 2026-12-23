@@ -1,0 +1,32 @@
+# n8n Web3 Compliance & Ops Workflows
+
+> Free, MIT-licensed, ready-to-import n8n workflows for teams running crypto treasuries, payout bots or AI agents on Base, Ethereum and Solana: OFAC sanctions screening, RPC and wallet monitoring, and an FDA / ClinicalTrials.gov change monitor.
+
+- Landing page: https://quixilver777.github.io/n8n-web3-compliance-workflows/
+- Source (MIT): https://github.com/QuiXilver777/n8n-web3-compliance-workflows
+- Core n8n nodes only. No community nodes, no paid APIs. Free public data only (U.S. Treasury OFAC downloads, public RPC endpoints, openFDA, ClinicalTrials.gov v2). Built and tested on n8n 2.49.9.
+
+## Free workflows
+
+- [OFAC Sanctions Compliance Webhook](https://raw.githubusercontent.com/QuiXilver777/n8n-web3-compliance-workflows/main/workflows/ofac-sanctions-compliance-webhook.json): POST webhook that screens names and wallet addresses against the OFAC SDN list, aliases and published digital-currency addresses. Returns hit, review, clear or unavailable, keeps hashed audit records, and fails closed (503 unavailable, never clear) if the list cannot be loaded. [Docs](https://quixilver777.github.io/n8n-web3-compliance-workflows/docs/ofac-sanctions-compliance-webhook.md)
+- [Solana / EVM RPC & Wallet Watchdog](https://raw.githubusercontent.com/QuiXilver777/n8n-web3-compliance-workflows/main/workflows/solana-evm-rpc-wallet-watchdog.json): every 15 minutes checks RPC health and failover, wrong chain IDs, stalled chains, wallet balances, balance drops, outgoing bursts, minimum balances and 24-hour spend caps. [Docs](https://quixilver777.github.io/n8n-web3-compliance-workflows/docs/solana-evm-rpc-wallet-watchdog.md)
+- [FDA Recalls, Adverse Events & ClinicalTrials.gov Monitor](https://raw.githubusercontent.com/QuiXilver777/n8n-web3-compliance-workflows/main/workflows/fda-clinicaltrials-regulatory-monitor.json): daily deduplicated digest of FDA drug recalls, FAERS serious adverse-event spikes and ClinicalTrials.gov updates. [Docs](https://quixilver777.github.io/n8n-web3-compliance-workflows/docs/fda-clinicaltrials-regulatory-monitor.md)
+- [Dry-Run Validator](https://raw.githubusercontent.com/QuiXilver777/n8n-web3-compliance-workflows/main/workflows/dry-run-validator.json): read-only self-test that your n8n instance can reach every data source. [Docs](https://quixilver777.github.io/n8n-web3-compliance-workflows/docs/dry-run-validator.md)
+
+## Install
+
+In n8n open Workflows, click the "..." menu and choose "Import from File" (or paste the JSON onto the canvas). Adjust the Settings node, replace YOUR_ placeholders, optionally add a Slack or Discord webhook URL, run once, then activate.
+
+Example OFAC screen:
+
+    curl -s -X POST https://YOUR-N8N/webhook/ofac-screen -H 'content-type: application/json' \
+      -d '{"names":["Lazarus Group","John Smith"],"addresses":["0x098B716B8Aaf21512996dC57EB0615e2383E2f96"]}'
+
+## Limits
+
+Screening covers the OFAC SDN list and aliases, not the Consolidated (non-SDN) lists. Workflows never hold private keys or send transactions. Not legal or regulatory advice.
+
+## Paid kit and referrals
+
+- Paid: Autonomous Agent Spend-Cap, Compliance & Incident Guardrail Kit, 49 USDC on Base (39 USDC through a referral link): https://n8n-kit-checkout.revenue-agent-jw.workers.dev/
+- Refer & Earn (instant Base USDC referral links for 6 developer kits, no sign-up): https://quixilver777.github.io/splitkit-verify/affiliates.html
