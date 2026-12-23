@@ -1,0 +1,610 @@
+{
+  "name": "Monitor FDA drug recalls, adverse-event spikes and ClinicalTrials.gov updates with a daily digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "84ba5715-0236-4f98-bc92-cd67a7b8278f",
+      "name": "Every Day At 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "743b48ab-701d-4728-9826-539a4fedcec5",
+      "name": "Run Manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f1",
+              "name": "watch_terms",
+              "type": "string",
+              "value": "semaglutide, insulin, metformin"
+            },
+            {
+              "id": "f2",
+              "name": "trial_queries",
+              "type": "string",
+              "value": "semaglutide"
+            },
+            {
+              "id": "f3",
+              "name": "recall_lookback_days",
+              "type": "number",
+              "value": 14
+            },
+            {
+              "id": "f4",
+              "name": "trial_lookback_days",
+              "type": "number",
+              "value": 7
+            },
+            {
+              "id": "f5",
+              "name": "enable_recalls",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "f6",
+              "name": "enable_adverse_events",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "f7",
+              "name": "enable_trials",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "f8",
+              "name": "adverse_event_window_days",
+              "type": "number",
+              "value": 30
+            },
+            {
+              "id": "f9",
+              "name": "adverse_event_spike_ratio",
+              "type": "number",
+              "value": 1.5
+            },
+            {
+              "id": "f10",
+              "name": "adverse_event_min_reports",
+              "type": "number",
+              "value": 20
+            },
+            {
+              "id": "f11",
+              "name": "max_items_per_section",
+              "type": "number",
+              "value": 25
+            },
+            {
+              "id": "f12",
+              "name": "send_digest_when_no_changes",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "f13",
+              "name": "slack_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "f14",
+              "name": "discord_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "f15",
+              "name": "generic_digest_webhook_url",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e4d554ab-3435-449d-b515-8e6cf8d8e4d9",
+      "name": "Monitor Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst st = $('Monitor Settings').first().json;\nconst s = $getWorkflowStaticData('global');\nconst splitList = v => String(v || '').split(',').map(x => x.trim()).filter(Boolean);\nconst terms = splitList(st.watch_terms);\nconst trialQueries = splitList(st.trial_queries);\nconst maxItems = Number(st.max_items_per_section) || 25;\nconst sourceStatus = {};\nconst errors = [];\nasync function getJson(url, label) {\n  try {\n    const res = await this.helpers.httpRequest({ method: 'GET', url, json: true, timeout: 30000, returnFullResponse: true, ignoreHttpStatusErrors: true });\n    return { status: res.statusCode, body: res.body };\n  } catch (e) { errors.push(label + ': ' + String(e.message || e).slice(0, 160)); return { status: 0, body: null }; }\n}\nconst ymd = d => d.toISOString().slice(0, 10).replace(/-/g, '');\nconst iso = d => d.toISOString().slice(0, 10);\nconst today = new Date();\nconst firstRun = !s.initialized;\ns.seenRecalls = s.seenRecalls || {}; s.seenTrials = s.seenTrials || {}; s.aeSnapshots = s.aeSnapshots || {};\n\n// ---------- 1. FDA drug recalls (openFDA enforcement) ----------\nconst recalls = { newRecalls: [], newClassI: [], watchedMatches: [], totalInWindow: 0, windowStart: null, dataLastUpdated: null };\nif (st.enable_recalls !== false) {\n  const start = new Date(today.getTime() - (Number(st.recall_lookback_days) || 14) * 864e5);\n  recalls.windowStart = iso(start);\n  const url = 'https://api.fda.gov/drug/enforcement.json?search=' + encodeURIComponent('report_date:[' + ymd(start) + ' TO ' + ymd(new Date(today.getTime() + 366 * 864e5)) + ']') + '&sort=report_date:desc&limit=1000';\n  const r = await getJson.call(this, url, 'openFDA drug enforcement');\n  if (r.status === 200 && r.body && Array.isArray(r.body.results)) {\n    sourceStatus.recalls = 'ok';\n    recalls.dataLastUpdated = r.body.meta ? r.body.meta.last_updated : null;\n    recalls.totalInWindow = r.body.results.length;\n    for (const x of r.body.results) {\n      const key = x.recall_number + '|' + x.status;\n      const text = ((x.product_description || '') + ' ' + (x.recalling_firm || '') + ' ' + (x.reason_for_recall || '')).toLowerCase();\n      const matched = terms.filter(t => text.includes(t.toLowerCase()));\n      const item = { recallNumber: x.recall_number, classification: x.classification, status: x.status, reportDate: x.report_date, initiationDate: x.recall_initiation_date, firm: x.recalling_firm, state: x.state, product: String(x.product_description || '').slice(0, 220), reason: String(x.reason_for_recall || '').slice(0, 220), distribution: x.distribution_pattern, watchedTerms: matched };\n      if (!s.seenRecalls[key]) { recalls.newRecalls.push(item); if (x.classification === 'Class I') recalls.newClassI.push(item); }\n      if (matched.length && !s.seenRecalls[key]) recalls.watchedMatches.push(item);\n      s.seenRecalls[key] = iso(today);\n    }\n  } else if (r.status === 404) { sourceStatus.recalls = 'ok_no_results'; }\n  else { sourceStatus.recalls = 'error'; if (r.status) errors.push('openFDA drug enforcement HTTP ' + r.status); }\n}\n\n// ---------- 2. FAERS serious adverse-event counts per watched drug ----------\nconst adverseEvents = [];\nif (st.enable_adverse_events !== false && terms.length) {\n  const latest = await getJson.call(this, 'https://api.fda.gov/drug/event.json?sort=receivedate:desc&limit=1', 'openFDA FAERS latest');\n  const latestDate = latest.status === 200 && latest.body && latest.body.results ? latest.body.results[0].receivedate : null;\n  if (!latestDate) { sourceStatus.adverseEvents = 'error'; }\n  else {\n    sourceStatus.adverseEvents = 'ok';\n    const end = new Date(Date.UTC(+latestDate.slice(0, 4), +latestDate.slice(4, 6) - 1, +latestDate.slice(6, 8)));\n    const win = Number(st.adverse_event_window_days) || 30;\n    const curStart = new Date(end.getTime() - (win - 1) * 864e5);\n    const prevEnd = new Date(curStart.getTime() - 864e5);\n    const prevStart = new Date(prevEnd.getTime() - (win - 1) * 864e5);\n    for (const term of terms) {\n      const q = t => 'patient.drug.medicinalproduct:\"' + t.toUpperCase().replace(/\"/g, '') + '\" AND serious:1 AND receivedate:[' + t + ']';\n      const mk = (a, b) => 'https://api.fda.gov/drug/event.json?search=' + encodeURIComponent('patient.drug.medicinalproduct:\"' + term.toUpperCase().replace(/\"/g, '') + '\" AND serious:1 AND receivedate:[' + ymd(a) + ' TO ' + ymd(b) + ']') + '&limit=1';\n      const c1 = await getJson.call(this, mk(curStart, end), 'FAERS ' + term);\n      const c0 = await getJson.call(this, mk(prevStart, prevEnd), 'FAERS ' + term);\n      const n1 = c1.status === 200 ? c1.body.meta.results.total : c1.status === 404 ? 0 : null;\n      const n0 = c0.status === 200 ? c0.body.meta.results.total : c0.status === 404 ? 0 : null;\n      const top = await getJson.call(this, 'https://api.fda.gov/drug/event.json?search=' + encodeURIComponent('patient.drug.medicinalproduct:\"' + term.toUpperCase().replace(/\"/g, '') + '\" AND serious:1 AND receivedate:[' + ymd(curStart) + ' TO ' + ymd(end) + ']') + '&count=patient.reaction.reactionmeddrapt.exact&limit=5', 'FAERS reactions ' + term);\n      const ratio = n0 && n1 != null ? Math.round((n1 / n0) * 100) / 100 : null;\n      const spike = n1 != null && n0 != null && n1 >= (Number(st.adverse_event_min_reports) || 20) && ((n0 === 0 && n1 > 0) || (ratio != null && ratio >= (Number(st.adverse_event_spike_ratio) || 1.5)));\n      const snapKey = term.toLowerCase();\n      const changed = s.aeSnapshots[snapKey] !== latestDate;\n      adverseEvents.push({ drug: term, latestFaersReceiptDate: iso(end), currentWindow: { from: iso(curStart), to: iso(end), seriousReports: n1 }, previousWindow: { from: iso(prevStart), to: iso(prevEnd), seriousReports: n0 }, ratio, spike, newDataSinceLastDigest: changed, topReactions: top.status === 200 && Array.isArray(top.body.results) ? top.body.results.map(x => ({ reaction: x.term, count: x.count })) : [] });\n      s.aeSnapshots[snapKey] = latestDate;\n    }\n  }\n}\n\n// ---------- 3. ClinicalTrials.gov v2 updates ----------\nconst trials = [];\nif (st.enable_trials !== false && trialQueries.length) {\n  const start = new Date(today.getTime() - (Number(st.trial_lookback_days) || 7) * 864e5);\n  sourceStatus.trials = 'ok';\n  for (const q of trialQueries) {\n    const url = 'https://clinicaltrials.gov/api/v2/studies?query.term=' + encodeURIComponent(q) + '&filter.advanced=' + encodeURIComponent('AREA[LastUpdatePostDate]RANGE[' + iso(start) + ',MAX]') + '&pageSize=100&countTotal=true&fields=' + encodeURIComponent('NCTId,BriefTitle,OverallStatus,LastUpdatePostDate,HasResults,Phase,LeadSponsorName');\n    const r = await getJson.call(this, url, 'ClinicalTrials.gov ' + q);\n    if (r.status !== 200 || !r.body || !Array.isArray(r.body.studies)) { sourceStatus.trials = 'error'; if (r.status) errors.push('ClinicalTrials.gov HTTP ' + r.status); continue; }\n    const entry = { query: q, updatedInWindow: r.body.totalCount ?? r.body.studies.length, windowStart: iso(start), newOrChanged: [] };\n    for (const sdy of r.body.studies) {\n      const p = sdy.protocolSection || {};\n      const id = p.identificationModule ? p.identificationModule.nctId : null; if (!id) continue;\n      const status = p.statusModule || {};\n      const upd = status.lastUpdatePostDateStruct ? status.lastUpdatePostDateStruct.date : '';\n      const key = id + '|' + upd + '|' + (status.overallStatus || '') + '|' + (sdy.hasResults ? '1' : '0');\n      if (s.seenTrials[key]) continue;\n      const prevKeyPrefix = Object.keys(s.seenTrials).find(k => k.startsWith(id + '|'));\n      entry.newOrChanged.push({ nctId: id, title: p.identificationModule.briefTitle, status: status.overallStatus, lastUpdatePosted: upd, hasResults: !!sdy.hasResults, phases: p.designModule ? p.designModule.phases : undefined, sponsor: p.sponsorCollaboratorsModule && p.sponsorCollaboratorsModule.leadSponsor ? p.sponsorCollaboratorsModule.leadSponsor.name : undefined, change: prevKeyPrefix ? 'updated' : 'new_to_monitor', url: 'https://clinicaltrials.gov/study/' + id });\n      s.seenTrials[key] = iso(today);\n    }\n    trials.push(entry);\n  }\n}\n\n// prune dedupe memory older than 180 days\nconst cutoff = iso(new Date(today.getTime() - 180 * 864e5));\nfor (const m of [s.seenRecalls, s.seenTrials]) for (const k of Object.keys(m)) if (m[k] < cutoff) delete m[k];\ns.initialized = true;\ns.runs = (s.runs || 0) + 1;\n\nconst newTrialCount = trials.reduce((a, t) => a + t.newOrChanged.length, 0);\nconst spikes = adverseEvents.filter(a => a.spike && a.newDataSinceLastDigest);\nconst changes = recalls.newRecalls.length + newTrialCount + spikes.length;\nconst digest = {\n  generatedAt: new Date().toISOString(), run: s.runs, firstRun,\n  summary: { newRecalls: recalls.newRecalls.length, newClassIRecalls: recalls.newClassI.length, watchedRecallMatches: recalls.watchedMatches.length, adverseEventSpikes: spikes.length, newOrChangedTrials: newTrialCount, totalChanges: changes, sourceStatus, errors },\n  recalls: { ...recalls, newRecalls: recalls.newRecalls.slice(0, maxItems), newClassI: recalls.newClassI.slice(0, maxItems), watchedMatches: recalls.watchedMatches.slice(0, maxItems) },\n  adverseEvents, trials: trials.map(t => ({ ...t, newOrChanged: t.newOrChanged.slice(0, maxItems) })),\n  notes: ['openFDA data is not for medical decisions.', 'FAERS counts are reports submitted to FDA, not proof a drug caused an event; FAERS publishes with a lag.'],\n};\nconst L = [];\nL.push('Regulatory monitor digest ' + iso(today) + (firstRun ? ' (first run: baseline)' : ''));\nL.push('New FDA drug recalls: ' + recalls.newRecalls.length + ' (Class I: ' + recalls.newClassI.length + ', watched matches: ' + recalls.watchedMatches.length + ')');\nfor (const r of recalls.newRecalls.slice(0, 8)) L.push('  - ' + r.recallNumber + ' ' + r.classification + ' | ' + r.firm + ' | ' + r.product.slice(0, 90) + (r.watchedTerms.length ? ' | watched: ' + r.watchedTerms.join(', ') : ''));\nfor (const a of adverseEvents) L.push('FAERS serious reports for ' + a.drug + ': ' + a.currentWindow.seriousReports + ' vs ' + a.previousWindow.seriousReports + ' prior window' + (a.ratio != null ? ' (ratio ' + a.ratio + ')' : '') + (a.spike ? ' SPIKE' : '') + (a.newDataSinceLastDigest ? '' : ' (no new FAERS data)'));\nfor (const t of trials) { L.push('ClinicalTrials.gov \"' + t.query + '\": ' + t.newOrChanged.length + ' new or changed (' + t.updatedInWindow + ' updated since ' + t.windowStart + ')'); for (const x of t.newOrChanged.slice(0, 8)) L.push('  - ' + x.nctId + ' ' + x.status + ' | ' + String(x.title).slice(0, 90) + (x.hasResults ? ' | results posted' : '') + ' | ' + x.url); }\nif (errors.length) L.push('Source errors: ' + errors.join('; '));\nconst sendDigest = changes > 0 || errors.length > 0 || st.send_digest_when_no_changes === true;\nreturn [{ json: { digest, digestText: L.join('\\n'), sendDigest } }];\n"
+      },
+      "id": "a8839ce0-2571-4e5e-a7d4-699d2d03a3bc",
+      "name": "Collect Regulatory Changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "digest",
+              "type": "object",
+              "value": "={{ $json.digest }}"
+            },
+            {
+              "id": "d2",
+              "name": "digestText",
+              "type": "string",
+              "value": "={{ $json.digestText }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00e496ed-4c2c-4dd2-ae13-a94f34d479b0",
+      "name": "Digest Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        720,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "s1",
+              "leftValue": "={{ $json.sendDigest }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ff8001e7-04ee-4d29-aa21-43150af66bfd",
+      "name": "Anything To Send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "k1",
+              "leftValue": "={{ String($('Monitor Settings').first().json.slack_alert_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "027b01e5-7547-457c-9a4f-94f9c593c893",
+      "name": "Slack Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "k2",
+              "leftValue": "={{ String($('Monitor Settings').first().json.discord_alert_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "222439a0-12f6-4580-af60-cf16b1e0ceef",
+      "name": "Discord Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "k3",
+              "leftValue": "={{ String($('Monitor Settings').first().json.generic_digest_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "520281a0-a207-4e8a-9862-afc924711c2c",
+      "name": "Generic Webhook Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Monitor Settings').first().json.slack_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Collect Regulatory Changes').first().json.digestText.slice(0, 3500) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "aa281811-216b-44af-8c14-06d2745fbcf5",
+      "name": "Send Slack Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        280
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Monitor Settings').first().json.discord_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $('Collect Regulatory Changes').first().json.digestText.slice(0, 1900) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "0dfcfd73-a76f-4de8-9f8c-779fbe4391d2",
+      "name": "Send Discord Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        440
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Monitor Settings').first().json.generic_digest_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Collect Regulatory Changes').first().json.digestText, digest: $('Collect Regulatory Changes').first().json.digest }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "61042de4-fd8e-4063-a2f3-86c4f085b9fa",
+      "name": "Send Generic Webhook Digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "a628fbed-57ad-4be4-ab2b-a39ca468762c",
+      "name": "Nothing New To Send",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### How it works\nRegulatory, pharmacovigilance and clinical-ops teams, and AI agents that track drug and trial news, use this monitor to get one daily digest of what changed. It pulls three free public sources: FDA drug recall enforcement reports from openFDA, serious adverse-event report counts from the FDA Adverse Event Reporting System (FAERS) via openFDA for each watched drug, and study updates from the ClinicalTrials.gov v2 API for each watched search.\n\nFor recalls it separates Class I (most serious) and matches watched products or firms. For adverse events it compares the latest 30 days of FAERS receipts that contain data with the 30 days before, because FAERS is published with a lag of about one to three months, and flags spikes. For trials it reports studies posted or updated in the lookback window, including status and whether results were posted.\n\nItems already reported are remembered in workflow static data, so each digest contains only new or changed items. The first run reports the current lookback window and saves the baseline. The digest is a structured JSON object plus a readable text summary, sent to Slack, Discord or a generic webhook if configured.\n\n### Setup\n1. In **Monitor Settings**, set watch_terms (drug or product keywords), trial_queries (ClinicalTrials.gov searches) and the lookback windows.\n2. Optional: add alert webhook URLs for Slack, Discord or your own endpoint.\n3. Run **Run Manually** once to check the digest, then activate the daily schedule.\n\n### Customization\nChange the schedule, spike ratio, minimum counts and which sources are enabled. openFDA data is not for medical decisions, and FAERS counts are reports, not proof that a drug caused an event.",
+        "width": 520,
+        "height": 1280,
+        "color": 1
+      },
+      "id": "a23f2e7c-d25d-4611-8e6a-9ddb785ba55f",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Triggers\nRuns daily at 07:00 in the instance timezone once active, or on demand with Run Manually.",
+        "width": 220,
+        "height": 480,
+        "color": 7
+      },
+      "id": "10e5f9e3-545e-4295-a0bd-72ccc5fdbc65",
+      "name": "Section: Triggers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Settings\nWatched drugs, trial searches, lookback windows, spike thresholds and alert destinations.",
+        "width": 240,
+        "height": 220,
+        "color": 7
+      },
+      "id": "66fd3d6a-22d6-44d2-9800-2ac821faad4a",
+      "name": "Section: Settings",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Collect and compare\nopenFDA recalls, FAERS serious-report counts and ClinicalTrials.gov v2 updates. Already-reported items are skipped using workflow static data.",
+        "width": 240,
+        "height": 200,
+        "color": 7
+      },
+      "id": "c825ac11-5151-4061-8bbd-9545360fb67b",
+      "name": "Section: Collect",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        460,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Structured digest\nJSON digest plus readable text for logs, email or dashboards.",
+        "width": 240,
+        "height": 120,
+        "color": 7
+      },
+      "id": "f624811c-51c9-41bc-b38c-f5e3db552e18",
+      "name": "Section: Digest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 5. Deliver only when useful\nSends when there are new items, spikes or source errors, unless send_digest_when_no_changes is true. Channels without a URL are skipped.",
+        "width": 520,
+        "height": 200,
+        "color": 7
+      },
+      "id": "e02241f4-fad0-4af0-9f42-b0469b4b283c",
+      "name": "Section: Deliver",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        940,
+        60
+      ]
+    }
+  ],
+  "connections": {
+    "Every Day At 07:00": {
+      "main": [
+        [
+          {
+            "node": "Monitor Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Manually": {
+      "main": [
+        [
+          {
+            "node": "Monitor Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monitor Settings": {
+      "main": [
+        [
+          {
+            "node": "Collect Regulatory Changes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Regulatory Changes": {
+      "main": [
+        [
+          {
+            "node": "Digest Output",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Anything To Send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything To Send?": {
+      "main": [
+        [
+          {
+            "node": "Slack Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discord Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generic Webhook Configured?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Nothing New To Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generic Webhook Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Generic Webhook Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

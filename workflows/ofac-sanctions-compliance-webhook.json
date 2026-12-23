@@ -1,0 +1,777 @@
+{
+  "name": "Screen names and crypto addresses against the OFAC SDN list with audit log and alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ofac-screen",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b272be87-b10c-4495-bbf3-1609ebdb442e",
+      "name": "Screening Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "731a025d-cd4b-4a6d-b104-a1c06d62039c"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "sdn_list_url",
+              "type": "string",
+              "value": "https://www.treasury.gov/ofac/downloads/sdn.csv"
+            },
+            {
+              "id": "s2",
+              "name": "alias_list_url",
+              "type": "string",
+              "value": "https://www.treasury.gov/ofac/downloads/alt.csv"
+            },
+            {
+              "id": "s3",
+              "name": "hit_threshold",
+              "type": "number",
+              "value": 0.92
+            },
+            {
+              "id": "s4",
+              "name": "review_threshold",
+              "type": "number",
+              "value": 0.84
+            },
+            {
+              "id": "s5",
+              "name": "max_candidates_per_item",
+              "type": "number",
+              "value": 5
+            },
+            {
+              "id": "s6",
+              "name": "cache_max_age_hours",
+              "type": "number",
+              "value": 12
+            },
+            {
+              "id": "s7",
+              "name": "stale_cache_max_age_hours",
+              "type": "number",
+              "value": 72
+            },
+            {
+              "id": "s8",
+              "name": "min_sdn_entries",
+              "type": "number",
+              "value": 5000
+            },
+            {
+              "id": "s9",
+              "name": "max_names_per_request",
+              "type": "number",
+              "value": 25
+            },
+            {
+              "id": "s10",
+              "name": "max_addresses_per_request",
+              "type": "number",
+              "value": 50
+            },
+            {
+              "id": "s11",
+              "name": "audit_log_max_records",
+              "type": "number",
+              "value": 1000
+            },
+            {
+              "id": "s12",
+              "name": "alert_on_review",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "s13",
+              "name": "slack_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "s14",
+              "name": "discord_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "82f9451b-ac19-4627-bb95-ccdd846f4bce",
+      "name": "Screening Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---------- shared helpers (run inside n8n Code nodes) ----------\nfunction parseCsv(text) {\n  const rows = []; let row = []; let f = ''; let q = false;\n  for (let i = 0; i < text.length; i++) {\n    const c = text[i];\n    if (q) { if (c === '\"') { if (text[i + 1] === '\"') { f += '\"'; i++; } else q = false; } else f += c; }\n    else if (c === '\"') q = true;\n    else if (c === ',') { row.push(f); f = ''; }\n    else if (c === '\\n') { row.push(f); rows.push(row); row = []; f = ''; }\n    else if (c !== '\\r') f += c;\n  }\n  if (f.length || row.length) { row.push(f); rows.push(row); }\n  return rows;\n}\nconst LEGAL_SUFFIXES = new Set(['inc','llc','ltd','limited','co','corp','corporation','company','sa','gmbh','plc','the','of','and','ooo','oao','zao','pjsc','jsc','ojsc','sarl','bv','nv','ag','kg','spa','srl','pte','pty','lp','llp','fze','fzco','dmcc','sdn','bhd','cv','sas','oy','ab','as','sro','doo']);\nconst ABBREV = Object.assign(Object.create(null), { grp: 'group', intl: 'international', natl: 'national', bancorp: 'bank', bros: 'brothers', svc: 'service', svcs: 'services', tech: 'technology', mgmt: 'management', ind: 'industries'  });\nfunction normText(s) {\n  return String(s == null ? '' : s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase()\n    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\\s+/g, ' ');\n}\nconst GENERIC_TOKENS = new Set(['bank','group','trading','trade','company','international','global','services','service','holding','holdings','investment','investments','exchange','finance','financial','general','national','shipping','development','limited','trust','capital','energy','petroleum','industrial','technology','technologies','construction','import','export','star','ocean','united','first','royal','golden','crypto','digital']);\nfunction nameTokens(s) {\n  let t = normText(s).split(' ').filter(Boolean).map(x => ABBREV[x] || x);\n  const stripped = t.filter(x => !LEGAL_SUFFIXES.has(x) && x !== 's' && x !== 'a');\n  return stripped.length ? stripped : t;\n}\nfunction lev(a, b) {\n  if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;\n  let prev = new Array(b.length + 1); for (let j = 0; j <= b.length; j++) prev[j] = j;\n  for (let i = 1; i <= a.length; i++) {\n    const cur = [i];\n    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));\n    prev = cur;\n  }\n  return prev[b.length];\n}\nfunction tokSim(a, b) {\n  if (a === b) return 1;\n  if (a.length >= 4 && b.length >= 4) return 1 - lev(a, b) / Math.max(a.length, b.length);\n  if ((a.length === 1 || b.length === 1) && a[0] === b[0]) return 0.8; // initial vs full token\n  return 0;\n}\n// Forward-weighted token alignment: the query being fully covered matters most.\nfunction nameScore(qTokens, cTokens) {\n  if (!qTokens.length || !cTokens.length) return 0;\n  const dir = (A, B) => { let s = 0, w = 0; for (const a of A) { let best = 0; for (const b of B) { const v = tokSim(a, b); if (v > best) best = v; if (best === 1) break; } const wt = Math.max(2, a.length); s += best * wt; w += wt; } return s / w; };\n  return 0.65 * dir(qTokens, cTokens) + 0.35 * dir(cTokens, qTokens);\n}\nconst CASE_INSENSITIVE_CHAINS = new Set(['ETH','USDC','USDT','ETC','ARB','BSC','BASE']);\nfunction addrKey(addr, chain) {\n  const a = String(addr || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return a.toLowerCase();\n  if (chain && CASE_INSENSITIVE_CHAINS.has(chain) && /^0x/.test(a)) return a.toLowerCase();\n  return a;\n}\nfunction detectAddressKind(a) {\n  const s = String(a || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(s)) return 'evm';\n  if (/^(bc1|tb1)[02-9ac-hj-np-z]{11,71}$/i.test(s) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(s)) return 'btc';\n  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return 'tron';\n  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) return 'solana-or-base58';\n  return 'other';\n}\n// Build a compact index from SDN.CSV + ALT.CSV text.\nfunction buildSdnIndex(sdnText, altText) {\n  const rows = parseCsv(sdnText).filter(r => r.length >= 12 && /^\\d+$/.test(String(r[0]).trim()));\n  const ents = {}; const names = []; const addrs = {};\n  for (const r of rows) {\n    const uid = r[0].trim();\n    const type = r[2].trim() === '-0-' ? 'entity' : r[2].trim();\n    const programs = String(r[3]).replace(/\\]\\s*\\[/g, ', ').replace(/[\\[\\]]/g, '').trim();\n    ents[uid] = [r[1].trim(), type, programs];\n    names.push([uid, r[1].trim(), 'primary', nameTokens(r[1])]);\n    const rem = String(r[11] || '');\n    const re = /Digital Currency Address\\s*-\\s*([A-Za-z0-9]+)\\s+([^\\s;,.]+)/g; let m;\n    while ((m = re.exec(rem))) {\n      const chain = m[1].toUpperCase(); const addr = m[2].trim();\n      if (!addr || addr === '-') continue;\n      const k = addrKey(addr, chain);\n      (addrs[k] = addrs[k] || []).push([uid, chain, addr]);\n    }\n  }\n  let aliasCount = 0;\n  if (altText) {\n    for (const a of parseCsv(altText)) {\n      if (a.length < 4) continue;\n      const uid = String(a[0]).trim(); const alias = String(a[3]).trim();\n      if (!ents[uid] || !alias || alias === '-0-') continue;\n      names.push([uid, alias, String(a[2]).trim() || 'aka', nameTokens(alias)]); aliasCount++;\n    }\n  }\n  return { builtAt: new Date().toISOString(), entries: rows.length, aliasCount, addressCount: Object.keys(addrs).length, ents, names, addrs };\n}\n// Screen one request { names:[], addresses:[] } against an index.\nfunction screenAll(index, req, opts) {\n  const hitT = opts.hitThreshold, reviewT = opts.reviewThreshold, maxC = opts.maxCandidates || 5;\n  const prepared = index.names.map(n => ({ uid: n[0], name: n[1], kind: n[2], t: n[3] || nameTokens(n[1]) }));\n  const nameResults = [];\n  for (const q of req.names) {\n    const qt = nameTokens(q); const qn = qt.join(' ');\n    const scored = [];\n    for (const c of prepared) {\n      let s = c.t.join(' ') === qn && qn ? 1 : nameScore(qt, c.t);\n      if (qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && s < 1) s = Math.min(s, reviewT + 0.05); // generic single word never auto-hits\n      if (s >= reviewT) scored.push({ s, c });\n    }\n    scored.sort((a, b) => b.s - a.s);\n    const seen = new Set(); const cands = [];\n    for (const { s, c } of scored) {\n      if (seen.has(c.uid)) continue; seen.add(c.uid);\n      const e = index.ents[c.uid] || ['?', '?', '?'];\n      cands.push({ score: Math.round(s * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      if (cands.length >= maxC) break;\n    }\n    let status = 'clear';\n    if (cands.length && cands[0].score >= hitT) status = 'hit';\n    else if (cands.length) status = 'review';\n    let note;\n    // Single-token query (e.g. a surname) that exactly equals one token of a listed name/alias: flag for review.\n    if (status === 'clear' && qt.length === 1 && qt[0].length >= 4 && !GENERIC_TOKENS.has(qt[0])) {\n      const partial = []; const seenU = new Set();\n      for (const c of prepared) {\n        if (seenU.has(c.uid) || !c.t.includes(qt[0])) continue; seenU.add(c.uid);\n        const e = index.ents[c.uid] || ['?', '?', '?'];\n        partial.push({ score: Math.round((qt[0].length / Math.max(qt[0].length, c.t.join('').length)) * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      }\n      if (partial.length) { status = 'review'; note = 'Single-word query exactly matches part of ' + partial.length + ' listed name(s); manual review required.'; cands.push(...partial.slice(0, maxC)); }\n    }\n    // A single-token query that is not an exact match is never auto-classified as a hit.\n    if (status === 'hit' && qt.length === 1 && cands[0].score < 1) status = 'review';\n    if (status === 'hit' && qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && normText(q) !== normText(cands[0].matchedName)) status = 'review';\n    nameResults.push(note ? { query: q, status, note, candidates: cands } : { query: q, status, candidates: cands });\n  }\n  const addressResults = [];\n  for (const a of req.addresses) {\n    const raw = String(a).trim(); const k = addrKey(raw);\n    const found = index.addrs[k] || index.addrs[raw] || null;\n    const kind = detectAddressKind(raw);\n    if (found) {\n      addressResults.push({ query: raw, addressKind: kind, status: 'hit', candidates: found.map(([uid, chain, listed]) => { const e = index.ents[uid] || ['?', '?', '?']; return { listedAddress: listed, listedChain: chain, sdnUid: Number(uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + uid }; }) });\n    } else {\n      addressResults.push({ query: raw, addressKind: kind, status: 'clear', candidates: [], formatValid: kind !== 'other' });\n    }\n  }\n  const all = nameResults.concat(addressResults);\n  const overall = all.some(r => r.status === 'hit') ? 'hit' : all.some(r => r.status === 'review') ? 'review' : 'clear';\n  return { overall, nameResults, addressResults };\n}\nfunction parseScreeningInput(body, limits) {\n  const errors = [];\n  const b = body && typeof body === 'object' ? body : {};\n  const toArr = v => v == null ? [] : Array.isArray(v) ? v : [v];\n  const names = toArr(b.names).concat(toArr(b.name)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  const addresses = toArr(b.addresses).concat(toArr(b.address)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  if (!names.length && !addresses.length) errors.push('Provide at least one name (names[]) or crypto address (addresses[]).');\n  if (names.length > limits.maxNames) errors.push('Too many names: max ' + limits.maxNames + ' per request.');\n  if (addresses.length > limits.maxAddresses) errors.push('Too many addresses: max ' + limits.maxAddresses + ' per request.');\n  for (const n of names) if (n.length > 200) errors.push('Name longer than 200 characters: ' + n.slice(0, 30) + '...');\n  for (const a of addresses) if (a.length > 120 || /\\s/.test(a)) errors.push('Invalid address value: ' + a.slice(0, 40));\n  const reference = b.reference == null ? null : String(b.reference).slice(0, 120);\n  return { names: [...new Set(names)], addresses: [...new Set(addresses)], reference, errors };\n}\n\n// Pure-JS SHA-256 (no built-in modules needed).\nfunction sha256Hex(ascii) {\n  const rr = (n, x) => (x >>> n) | (x << (32 - n));\n  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];\n  let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];\n  const bytes = Array.from(new TextEncoder().encode(ascii));\n  const bitLen = bytes.length * 8;\n  bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(bitLen / Math.pow(2, i * 8)) & 0xff);\n  for (let off = 0; off < bytes.length; off += 64) {\n    const w = new Array(64);\n    for (let i = 0; i < 16; i++) w[i] = (bytes[off+i*4] << 24) | (bytes[off+i*4+1] << 16) | (bytes[off+i*4+2] << 8) | bytes[off+i*4+3];\n    for (let i = 16; i < 64; i++) { const s0 = rr(7, w[i-15]) ^ rr(18, w[i-15]) ^ (w[i-15] >>> 3); const s1 = rr(17, w[i-2]) ^ rr(19, w[i-2]) ^ (w[i-2] >>> 10); w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0; }\n    let [a,b,c,d,e,f,g,h] = H;\n    for (let i = 0; i < 64; i++) { const S1 = rr(6,e) ^ rr(11,e) ^ rr(25,e); const ch = (e & f) ^ (~e & g); const t1 = (h + S1 + ch + K[i] + w[i]) | 0; const S0 = rr(2,a) ^ rr(13,a) ^ rr(22,a); const maj = (a & b) ^ (a & c) ^ (b & c); const t2 = (S0 + maj) | 0; h=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0; }\n    H = H.map((v, i) => (v + [a,b,c,d,e,f,g,h][i]) | 0);\n  }\n  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');\n}\n\nconst cfg = $('Screening Settings').first().json;\nconst input = $('Screening Webhook').first().json; // settings node output replaces $input\nconst parsed = parseScreeningInput(input.body, { maxNames: Number(cfg.max_names_per_request) || 25, maxAddresses: Number(cfg.max_addresses_per_request) || 50 });\nreturn [{ json: { valid: parsed.errors.length === 0, errors: parsed.errors, names: parsed.names, addresses: parsed.addresses, reference: parsed.reference, receivedAt: new Date().toISOString() } }];\n"
+      },
+      "id": "95af0bc5-370c-423d-ae7e-a074dcedfb7d",
+      "name": "Validate Screening Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "v1",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8334ba71-8101-48e0-ab56-1c9a758853f3",
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: 'invalid_request', details: $json.errors, example: { names: ['Example Person'], addresses: ['0x0000000000000000000000000000000000000000'], reference: 'order-123' } }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "c5330ee3-a31c-4700-a44b-ba0a08bc320e",
+      "name": "Reject Invalid Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        880,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cfg = $('Screening Settings').first().json;\nconst s = $getWorkflowStaticData('global');\nconst idx = s.sdnIndex;\nconst ageH = idx && idx.builtAt ? (Date.now() - Date.parse(idx.builtAt)) / 36e5 : Infinity;\nconst fresh = !!idx && idx.entries >= (Number(cfg.min_sdn_entries) || 5000) && ageH <= (Number(cfg.cache_max_age_hours) || 12);\nreturn [{ json: { ...$input.first().json, cacheFresh: fresh, cacheAgeHours: Number.isFinite(ageH) ? Math.round(ageH * 100) / 100 : null } }];\n"
+      },
+      "id": "0bf99fe0-504e-4bd8-aa24-0e35cad7bd6b",
+      "name": "Check Cached SDN Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.cacheFresh }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "281c6646-ca6a-496e-a652-7c4a8c780280",
+      "name": "Cached List Fresh?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Screening Settings').first().json.sdn_list_url }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "657d95c7-ad77-4acc-945c-f4c62b79c405",
+      "name": "Download OFAC SDN List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        340
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Screening Settings').first().json.alias_list_url }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "b9db41ed-597c-419b-bfb7-3116a3e8d467",
+      "name": "Download OFAC Alias List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        340
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---------- shared helpers (run inside n8n Code nodes) ----------\nfunction parseCsv(text) {\n  const rows = []; let row = []; let f = ''; let q = false;\n  for (let i = 0; i < text.length; i++) {\n    const c = text[i];\n    if (q) { if (c === '\"') { if (text[i + 1] === '\"') { f += '\"'; i++; } else q = false; } else f += c; }\n    else if (c === '\"') q = true;\n    else if (c === ',') { row.push(f); f = ''; }\n    else if (c === '\\n') { row.push(f); rows.push(row); row = []; f = ''; }\n    else if (c !== '\\r') f += c;\n  }\n  if (f.length || row.length) { row.push(f); rows.push(row); }\n  return rows;\n}\nconst LEGAL_SUFFIXES = new Set(['inc','llc','ltd','limited','co','corp','corporation','company','sa','gmbh','plc','the','of','and','ooo','oao','zao','pjsc','jsc','ojsc','sarl','bv','nv','ag','kg','spa','srl','pte','pty','lp','llp','fze','fzco','dmcc','sdn','bhd','cv','sas','oy','ab','as','sro','doo']);\nconst ABBREV = Object.assign(Object.create(null), { grp: 'group', intl: 'international', natl: 'national', bancorp: 'bank', bros: 'brothers', svc: 'service', svcs: 'services', tech: 'technology', mgmt: 'management', ind: 'industries'  });\nfunction normText(s) {\n  return String(s == null ? '' : s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase()\n    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\\s+/g, ' ');\n}\nconst GENERIC_TOKENS = new Set(['bank','group','trading','trade','company','international','global','services','service','holding','holdings','investment','investments','exchange','finance','financial','general','national','shipping','development','limited','trust','capital','energy','petroleum','industrial','technology','technologies','construction','import','export','star','ocean','united','first','royal','golden','crypto','digital']);\nfunction nameTokens(s) {\n  let t = normText(s).split(' ').filter(Boolean).map(x => ABBREV[x] || x);\n  const stripped = t.filter(x => !LEGAL_SUFFIXES.has(x) && x !== 's' && x !== 'a');\n  return stripped.length ? stripped : t;\n}\nfunction lev(a, b) {\n  if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;\n  let prev = new Array(b.length + 1); for (let j = 0; j <= b.length; j++) prev[j] = j;\n  for (let i = 1; i <= a.length; i++) {\n    const cur = [i];\n    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));\n    prev = cur;\n  }\n  return prev[b.length];\n}\nfunction tokSim(a, b) {\n  if (a === b) return 1;\n  if (a.length >= 4 && b.length >= 4) return 1 - lev(a, b) / Math.max(a.length, b.length);\n  if ((a.length === 1 || b.length === 1) && a[0] === b[0]) return 0.8; // initial vs full token\n  return 0;\n}\n// Forward-weighted token alignment: the query being fully covered matters most.\nfunction nameScore(qTokens, cTokens) {\n  if (!qTokens.length || !cTokens.length) return 0;\n  const dir = (A, B) => { let s = 0, w = 0; for (const a of A) { let best = 0; for (const b of B) { const v = tokSim(a, b); if (v > best) best = v; if (best === 1) break; } const wt = Math.max(2, a.length); s += best * wt; w += wt; } return s / w; };\n  return 0.65 * dir(qTokens, cTokens) + 0.35 * dir(cTokens, qTokens);\n}\nconst CASE_INSENSITIVE_CHAINS = new Set(['ETH','USDC','USDT','ETC','ARB','BSC','BASE']);\nfunction addrKey(addr, chain) {\n  const a = String(addr || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return a.toLowerCase();\n  if (chain && CASE_INSENSITIVE_CHAINS.has(chain) && /^0x/.test(a)) return a.toLowerCase();\n  return a;\n}\nfunction detectAddressKind(a) {\n  const s = String(a || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(s)) return 'evm';\n  if (/^(bc1|tb1)[02-9ac-hj-np-z]{11,71}$/i.test(s) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(s)) return 'btc';\n  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return 'tron';\n  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) return 'solana-or-base58';\n  return 'other';\n}\n// Build a compact index from SDN.CSV + ALT.CSV text.\nfunction buildSdnIndex(sdnText, altText) {\n  const rows = parseCsv(sdnText).filter(r => r.length >= 12 && /^\\d+$/.test(String(r[0]).trim()));\n  const ents = {}; const names = []; const addrs = {};\n  for (const r of rows) {\n    const uid = r[0].trim();\n    const type = r[2].trim() === '-0-' ? 'entity' : r[2].trim();\n    const programs = String(r[3]).replace(/\\]\\s*\\[/g, ', ').replace(/[\\[\\]]/g, '').trim();\n    ents[uid] = [r[1].trim(), type, programs];\n    names.push([uid, r[1].trim(), 'primary', nameTokens(r[1])]);\n    const rem = String(r[11] || '');\n    const re = /Digital Currency Address\\s*-\\s*([A-Za-z0-9]+)\\s+([^\\s;,.]+)/g; let m;\n    while ((m = re.exec(rem))) {\n      const chain = m[1].toUpperCase(); const addr = m[2].trim();\n      if (!addr || addr === '-') continue;\n      const k = addrKey(addr, chain);\n      (addrs[k] = addrs[k] || []).push([uid, chain, addr]);\n    }\n  }\n  let aliasCount = 0;\n  if (altText) {\n    for (const a of parseCsv(altText)) {\n      if (a.length < 4) continue;\n      const uid = String(a[0]).trim(); const alias = String(a[3]).trim();\n      if (!ents[uid] || !alias || alias === '-0-') continue;\n      names.push([uid, alias, String(a[2]).trim() || 'aka', nameTokens(alias)]); aliasCount++;\n    }\n  }\n  return { builtAt: new Date().toISOString(), entries: rows.length, aliasCount, addressCount: Object.keys(addrs).length, ents, names, addrs };\n}\n// Screen one request { names:[], addresses:[] } against an index.\nfunction screenAll(index, req, opts) {\n  const hitT = opts.hitThreshold, reviewT = opts.reviewThreshold, maxC = opts.maxCandidates || 5;\n  const prepared = index.names.map(n => ({ uid: n[0], name: n[1], kind: n[2], t: n[3] || nameTokens(n[1]) }));\n  const nameResults = [];\n  for (const q of req.names) {\n    const qt = nameTokens(q); const qn = qt.join(' ');\n    const scored = [];\n    for (const c of prepared) {\n      let s = c.t.join(' ') === qn && qn ? 1 : nameScore(qt, c.t);\n      if (qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && s < 1) s = Math.min(s, reviewT + 0.05); // generic single word never auto-hits\n      if (s >= reviewT) scored.push({ s, c });\n    }\n    scored.sort((a, b) => b.s - a.s);\n    const seen = new Set(); const cands = [];\n    for (const { s, c } of scored) {\n      if (seen.has(c.uid)) continue; seen.add(c.uid);\n      const e = index.ents[c.uid] || ['?', '?', '?'];\n      cands.push({ score: Math.round(s * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      if (cands.length >= maxC) break;\n    }\n    let status = 'clear';\n    if (cands.length && cands[0].score >= hitT) status = 'hit';\n    else if (cands.length) status = 'review';\n    let note;\n    // Single-token query (e.g. a surname) that exactly equals one token of a listed name/alias: flag for review.\n    if (status === 'clear' && qt.length === 1 && qt[0].length >= 4 && !GENERIC_TOKENS.has(qt[0])) {\n      const partial = []; const seenU = new Set();\n      for (const c of prepared) {\n        if (seenU.has(c.uid) || !c.t.includes(qt[0])) continue; seenU.add(c.uid);\n        const e = index.ents[c.uid] || ['?', '?', '?'];\n        partial.push({ score: Math.round((qt[0].length / Math.max(qt[0].length, c.t.join('').length)) * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      }\n      if (partial.length) { status = 'review'; note = 'Single-word query exactly matches part of ' + partial.length + ' listed name(s); manual review required.'; cands.push(...partial.slice(0, maxC)); }\n    }\n    // A single-token query that is not an exact match is never auto-classified as a hit.\n    if (status === 'hit' && qt.length === 1 && cands[0].score < 1) status = 'review';\n    if (status === 'hit' && qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && normText(q) !== normText(cands[0].matchedName)) status = 'review';\n    nameResults.push(note ? { query: q, status, note, candidates: cands } : { query: q, status, candidates: cands });\n  }\n  const addressResults = [];\n  for (const a of req.addresses) {\n    const raw = String(a).trim(); const k = addrKey(raw);\n    const found = index.addrs[k] || index.addrs[raw] || null;\n    const kind = detectAddressKind(raw);\n    if (found) {\n      addressResults.push({ query: raw, addressKind: kind, status: 'hit', candidates: found.map(([uid, chain, listed]) => { const e = index.ents[uid] || ['?', '?', '?']; return { listedAddress: listed, listedChain: chain, sdnUid: Number(uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + uid }; }) });\n    } else {\n      addressResults.push({ query: raw, addressKind: kind, status: 'clear', candidates: [], formatValid: kind !== 'other' });\n    }\n  }\n  const all = nameResults.concat(addressResults);\n  const overall = all.some(r => r.status === 'hit') ? 'hit' : all.some(r => r.status === 'review') ? 'review' : 'clear';\n  return { overall, nameResults, addressResults };\n}\nfunction parseScreeningInput(body, limits) {\n  const errors = [];\n  const b = body && typeof body === 'object' ? body : {};\n  const toArr = v => v == null ? [] : Array.isArray(v) ? v : [v];\n  const names = toArr(b.names).concat(toArr(b.name)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  const addresses = toArr(b.addresses).concat(toArr(b.address)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  if (!names.length && !addresses.length) errors.push('Provide at least one name (names[]) or crypto address (addresses[]).');\n  if (names.length > limits.maxNames) errors.push('Too many names: max ' + limits.maxNames + ' per request.');\n  if (addresses.length > limits.maxAddresses) errors.push('Too many addresses: max ' + limits.maxAddresses + ' per request.');\n  for (const n of names) if (n.length > 200) errors.push('Name longer than 200 characters: ' + n.slice(0, 30) + '...');\n  for (const a of addresses) if (a.length > 120 || /\\s/.test(a)) errors.push('Invalid address value: ' + a.slice(0, 40));\n  const reference = b.reference == null ? null : String(b.reference).slice(0, 120);\n  return { names: [...new Set(names)], addresses: [...new Set(addresses)], reference, errors };\n}\n\n// Pure-JS SHA-256 (no built-in modules needed).\nfunction sha256Hex(ascii) {\n  const rr = (n, x) => (x >>> n) | (x << (32 - n));\n  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];\n  let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];\n  const bytes = Array.from(new TextEncoder().encode(ascii));\n  const bitLen = bytes.length * 8;\n  bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(bitLen / Math.pow(2, i * 8)) & 0xff);\n  for (let off = 0; off < bytes.length; off += 64) {\n    const w = new Array(64);\n    for (let i = 0; i < 16; i++) w[i] = (bytes[off+i*4] << 24) | (bytes[off+i*4+1] << 16) | (bytes[off+i*4+2] << 8) | bytes[off+i*4+3];\n    for (let i = 16; i < 64; i++) { const s0 = rr(7, w[i-15]) ^ rr(18, w[i-15]) ^ (w[i-15] >>> 3); const s1 = rr(17, w[i-2]) ^ rr(19, w[i-2]) ^ (w[i-2] >>> 10); w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0; }\n    let [a,b,c,d,e,f,g,h] = H;\n    for (let i = 0; i < 64; i++) { const S1 = rr(6,e) ^ rr(11,e) ^ rr(25,e); const ch = (e & f) ^ (~e & g); const t1 = (h + S1 + ch + K[i] + w[i]) | 0; const S0 = rr(2,a) ^ rr(13,a) ^ rr(22,a); const maj = (a & b) ^ (a & c) ^ (b & c); const t2 = (S0 + maj) | 0; h=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0; }\n    H = H.map((v, i) => (v + [a,b,c,d,e,f,g,h][i]) | 0);\n  }\n  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');\n}\n\nconst cfg = $('Screening Settings').first().json;\nconst s = $getWorkflowStaticData('global');\nconst sdn = $('Download OFAC SDN List').first().json || {};\nconst alt = $('Download OFAC Alias List').first().json || {};\nconst sdnText = typeof sdn.data === 'string' ? sdn.data : '';\nconst altText = typeof alt.data === 'string' ? alt.data : '';\nlet refresh = { ok: false, reason: null, aliasesLoaded: false };\nif (sdnText.length > 100000) {\n  const idx = buildSdnIndex(sdnText, altText.length > 10000 ? altText : '');\n  if (idx.entries >= (Number(cfg.min_sdn_entries) || 5000)) {\n    // Keep the previous alias list if only the alias download failed.\n    if (altText.length <= 10000 && s.sdnIndex && s.sdnIndex.aliasCount > 0) {\n      const oldAliases = s.sdnIndex.names.filter(n => n[2] !== 'primary' && idx.ents[n[0]]);\n      idx.names = idx.names.concat(oldAliases); idx.aliasCount = oldAliases.length;\n    }\n    s.sdnIndex = idx;\n    refresh = { ok: true, reason: null, aliasesLoaded: idx.aliasCount > 0 };\n  } else refresh.reason = 'SDN list looked truncated (' + idx.entries + ' entries).';\n} else refresh.reason = 'SDN list download failed or was too small' + (sdn.error ? ': ' + String(sdn.error.message || sdn.error).slice(0, 160) : '.');\nconst req = $('Validate Screening Request').first().json;\nreturn [{ json: { ...req, refresh } }];\n"
+      },
+      "id": "1de9eff0-9a9d-4b47-b93e-716b3ced2545",
+      "name": "Build SDN Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---------- shared helpers (run inside n8n Code nodes) ----------\nfunction parseCsv(text) {\n  const rows = []; let row = []; let f = ''; let q = false;\n  for (let i = 0; i < text.length; i++) {\n    const c = text[i];\n    if (q) { if (c === '\"') { if (text[i + 1] === '\"') { f += '\"'; i++; } else q = false; } else f += c; }\n    else if (c === '\"') q = true;\n    else if (c === ',') { row.push(f); f = ''; }\n    else if (c === '\\n') { row.push(f); rows.push(row); row = []; f = ''; }\n    else if (c !== '\\r') f += c;\n  }\n  if (f.length || row.length) { row.push(f); rows.push(row); }\n  return rows;\n}\nconst LEGAL_SUFFIXES = new Set(['inc','llc','ltd','limited','co','corp','corporation','company','sa','gmbh','plc','the','of','and','ooo','oao','zao','pjsc','jsc','ojsc','sarl','bv','nv','ag','kg','spa','srl','pte','pty','lp','llp','fze','fzco','dmcc','sdn','bhd','cv','sas','oy','ab','as','sro','doo']);\nconst ABBREV = Object.assign(Object.create(null), { grp: 'group', intl: 'international', natl: 'national', bancorp: 'bank', bros: 'brothers', svc: 'service', svcs: 'services', tech: 'technology', mgmt: 'management', ind: 'industries'  });\nfunction normText(s) {\n  return String(s == null ? '' : s).normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase()\n    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\\s+/g, ' ');\n}\nconst GENERIC_TOKENS = new Set(['bank','group','trading','trade','company','international','global','services','service','holding','holdings','investment','investments','exchange','finance','financial','general','national','shipping','development','limited','trust','capital','energy','petroleum','industrial','technology','technologies','construction','import','export','star','ocean','united','first','royal','golden','crypto','digital']);\nfunction nameTokens(s) {\n  let t = normText(s).split(' ').filter(Boolean).map(x => ABBREV[x] || x);\n  const stripped = t.filter(x => !LEGAL_SUFFIXES.has(x) && x !== 's' && x !== 'a');\n  return stripped.length ? stripped : t;\n}\nfunction lev(a, b) {\n  if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;\n  let prev = new Array(b.length + 1); for (let j = 0; j <= b.length; j++) prev[j] = j;\n  for (let i = 1; i <= a.length; i++) {\n    const cur = [i];\n    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));\n    prev = cur;\n  }\n  return prev[b.length];\n}\nfunction tokSim(a, b) {\n  if (a === b) return 1;\n  if (a.length >= 4 && b.length >= 4) return 1 - lev(a, b) / Math.max(a.length, b.length);\n  if ((a.length === 1 || b.length === 1) && a[0] === b[0]) return 0.8; // initial vs full token\n  return 0;\n}\n// Forward-weighted token alignment: the query being fully covered matters most.\nfunction nameScore(qTokens, cTokens) {\n  if (!qTokens.length || !cTokens.length) return 0;\n  const dir = (A, B) => { let s = 0, w = 0; for (const a of A) { let best = 0; for (const b of B) { const v = tokSim(a, b); if (v > best) best = v; if (best === 1) break; } const wt = Math.max(2, a.length); s += best * wt; w += wt; } return s / w; };\n  return 0.65 * dir(qTokens, cTokens) + 0.35 * dir(cTokens, qTokens);\n}\nconst CASE_INSENSITIVE_CHAINS = new Set(['ETH','USDC','USDT','ETC','ARB','BSC','BASE']);\nfunction addrKey(addr, chain) {\n  const a = String(addr || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return a.toLowerCase();\n  if (chain && CASE_INSENSITIVE_CHAINS.has(chain) && /^0x/.test(a)) return a.toLowerCase();\n  return a;\n}\nfunction detectAddressKind(a) {\n  const s = String(a || '').trim();\n  if (/^0x[0-9a-fA-F]{40}$/.test(s)) return 'evm';\n  if (/^(bc1|tb1)[02-9ac-hj-np-z]{11,71}$/i.test(s) || /^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(s)) return 'btc';\n  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return 'tron';\n  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) return 'solana-or-base58';\n  return 'other';\n}\n// Build a compact index from SDN.CSV + ALT.CSV text.\nfunction buildSdnIndex(sdnText, altText) {\n  const rows = parseCsv(sdnText).filter(r => r.length >= 12 && /^\\d+$/.test(String(r[0]).trim()));\n  const ents = {}; const names = []; const addrs = {};\n  for (const r of rows) {\n    const uid = r[0].trim();\n    const type = r[2].trim() === '-0-' ? 'entity' : r[2].trim();\n    const programs = String(r[3]).replace(/\\]\\s*\\[/g, ', ').replace(/[\\[\\]]/g, '').trim();\n    ents[uid] = [r[1].trim(), type, programs];\n    names.push([uid, r[1].trim(), 'primary', nameTokens(r[1])]);\n    const rem = String(r[11] || '');\n    const re = /Digital Currency Address\\s*-\\s*([A-Za-z0-9]+)\\s+([^\\s;,.]+)/g; let m;\n    while ((m = re.exec(rem))) {\n      const chain = m[1].toUpperCase(); const addr = m[2].trim();\n      if (!addr || addr === '-') continue;\n      const k = addrKey(addr, chain);\n      (addrs[k] = addrs[k] || []).push([uid, chain, addr]);\n    }\n  }\n  let aliasCount = 0;\n  if (altText) {\n    for (const a of parseCsv(altText)) {\n      if (a.length < 4) continue;\n      const uid = String(a[0]).trim(); const alias = String(a[3]).trim();\n      if (!ents[uid] || !alias || alias === '-0-') continue;\n      names.push([uid, alias, String(a[2]).trim() || 'aka', nameTokens(alias)]); aliasCount++;\n    }\n  }\n  return { builtAt: new Date().toISOString(), entries: rows.length, aliasCount, addressCount: Object.keys(addrs).length, ents, names, addrs };\n}\n// Screen one request { names:[], addresses:[] } against an index.\nfunction screenAll(index, req, opts) {\n  const hitT = opts.hitThreshold, reviewT = opts.reviewThreshold, maxC = opts.maxCandidates || 5;\n  const prepared = index.names.map(n => ({ uid: n[0], name: n[1], kind: n[2], t: n[3] || nameTokens(n[1]) }));\n  const nameResults = [];\n  for (const q of req.names) {\n    const qt = nameTokens(q); const qn = qt.join(' ');\n    const scored = [];\n    for (const c of prepared) {\n      let s = c.t.join(' ') === qn && qn ? 1 : nameScore(qt, c.t);\n      if (qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && s < 1) s = Math.min(s, reviewT + 0.05); // generic single word never auto-hits\n      if (s >= reviewT) scored.push({ s, c });\n    }\n    scored.sort((a, b) => b.s - a.s);\n    const seen = new Set(); const cands = [];\n    for (const { s, c } of scored) {\n      if (seen.has(c.uid)) continue; seen.add(c.uid);\n      const e = index.ents[c.uid] || ['?', '?', '?'];\n      cands.push({ score: Math.round(s * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      if (cands.length >= maxC) break;\n    }\n    let status = 'clear';\n    if (cands.length && cands[0].score >= hitT) status = 'hit';\n    else if (cands.length) status = 'review';\n    let note;\n    // Single-token query (e.g. a surname) that exactly equals one token of a listed name/alias: flag for review.\n    if (status === 'clear' && qt.length === 1 && qt[0].length >= 4 && !GENERIC_TOKENS.has(qt[0])) {\n      const partial = []; const seenU = new Set();\n      for (const c of prepared) {\n        if (seenU.has(c.uid) || !c.t.includes(qt[0])) continue; seenU.add(c.uid);\n        const e = index.ents[c.uid] || ['?', '?', '?'];\n        partial.push({ score: Math.round((qt[0].length / Math.max(qt[0].length, c.t.join('').length)) * 1000) / 1000, matchedName: c.name, matchedVia: c.kind, sdnUid: Number(c.uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + c.uid });\n      }\n      if (partial.length) { status = 'review'; note = 'Single-word query exactly matches part of ' + partial.length + ' listed name(s); manual review required.'; cands.push(...partial.slice(0, maxC)); }\n    }\n    // A single-token query that is not an exact match is never auto-classified as a hit.\n    if (status === 'hit' && qt.length === 1 && cands[0].score < 1) status = 'review';\n    if (status === 'hit' && qt.length === 1 && GENERIC_TOKENS.has(qt[0]) && normText(q) !== normText(cands[0].matchedName)) status = 'review';\n    nameResults.push(note ? { query: q, status, note, candidates: cands } : { query: q, status, candidates: cands });\n  }\n  const addressResults = [];\n  for (const a of req.addresses) {\n    const raw = String(a).trim(); const k = addrKey(raw);\n    const found = index.addrs[k] || index.addrs[raw] || null;\n    const kind = detectAddressKind(raw);\n    if (found) {\n      addressResults.push({ query: raw, addressKind: kind, status: 'hit', candidates: found.map(([uid, chain, listed]) => { const e = index.ents[uid] || ['?', '?', '?']; return { listedAddress: listed, listedChain: chain, sdnUid: Number(uid), primaryName: e[0], sdnType: e[1], programs: e[2], searchUrl: 'https://sanctionssearch.ofac.treas.gov/Details.aspx?id=' + uid }; }) });\n    } else {\n      addressResults.push({ query: raw, addressKind: kind, status: 'clear', candidates: [], formatValid: kind !== 'other' });\n    }\n  }\n  const all = nameResults.concat(addressResults);\n  const overall = all.some(r => r.status === 'hit') ? 'hit' : all.some(r => r.status === 'review') ? 'review' : 'clear';\n  return { overall, nameResults, addressResults };\n}\nfunction parseScreeningInput(body, limits) {\n  const errors = [];\n  const b = body && typeof body === 'object' ? body : {};\n  const toArr = v => v == null ? [] : Array.isArray(v) ? v : [v];\n  const names = toArr(b.names).concat(toArr(b.name)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  const addresses = toArr(b.addresses).concat(toArr(b.address)).map(x => String(x == null ? '' : x).trim()).filter(Boolean);\n  if (!names.length && !addresses.length) errors.push('Provide at least one name (names[]) or crypto address (addresses[]).');\n  if (names.length > limits.maxNames) errors.push('Too many names: max ' + limits.maxNames + ' per request.');\n  if (addresses.length > limits.maxAddresses) errors.push('Too many addresses: max ' + limits.maxAddresses + ' per request.');\n  for (const n of names) if (n.length > 200) errors.push('Name longer than 200 characters: ' + n.slice(0, 30) + '...');\n  for (const a of addresses) if (a.length > 120 || /\\s/.test(a)) errors.push('Invalid address value: ' + a.slice(0, 40));\n  const reference = b.reference == null ? null : String(b.reference).slice(0, 120);\n  return { names: [...new Set(names)], addresses: [...new Set(addresses)], reference, errors };\n}\n\n// Pure-JS SHA-256 (no built-in modules needed).\nfunction sha256Hex(ascii) {\n  const rr = (n, x) => (x >>> n) | (x << (32 - n));\n  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];\n  let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];\n  const bytes = Array.from(new TextEncoder().encode(ascii));\n  const bitLen = bytes.length * 8;\n  bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(Math.floor(bitLen / Math.pow(2, i * 8)) & 0xff);\n  for (let off = 0; off < bytes.length; off += 64) {\n    const w = new Array(64);\n    for (let i = 0; i < 16; i++) w[i] = (bytes[off+i*4] << 24) | (bytes[off+i*4+1] << 16) | (bytes[off+i*4+2] << 8) | bytes[off+i*4+3];\n    for (let i = 16; i < 64; i++) { const s0 = rr(7, w[i-15]) ^ rr(18, w[i-15]) ^ (w[i-15] >>> 3); const s1 = rr(17, w[i-2]) ^ rr(19, w[i-2]) ^ (w[i-2] >>> 10); w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0; }\n    let [a,b,c,d,e,f,g,h] = H;\n    for (let i = 0; i < 64; i++) { const S1 = rr(6,e) ^ rr(11,e) ^ rr(25,e); const ch = (e & f) ^ (~e & g); const t1 = (h + S1 + ch + K[i] + w[i]) | 0; const S0 = rr(2,a) ^ rr(13,a) ^ rr(22,a); const maj = (a & b) ^ (a & c) ^ (b & c); const t2 = (S0 + maj) | 0; h=g; g=f; f=e; e=(d+t1)|0; d=c; c=b; b=a; a=(t1+t2)|0; }\n    H = H.map((v, i) => (v + [a,b,c,d,e,f,g,h][i]) | 0);\n  }\n  return H.map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');\n}\n\n\nconst cfg = $('Screening Settings').first().json;\nconst s = $getWorkflowStaticData('global');\nconst req = $('Validate Screening Request').first().json;\nconst idx = s.sdnIndex;\nconst ageH = idx && idx.builtAt ? (Date.now() - Date.parse(idx.builtAt)) / 36e5 : Infinity;\nconst staleMax = Number(cfg.stale_cache_max_age_hours) || 72;\nconst usable = !!idx && idx.entries >= (Number(cfg.min_sdn_entries) || 5000) && ageH <= staleMax;\nconst refresh = $input.first().json.refresh || { ok: true, reason: 'served from cache' };\nlet result;\nif (!usable) {\n  result = { overall: 'unavailable', nameResults: [], addressResults: [] };\n} else {\n  result = screenAll(idx, { names: req.names, addresses: req.addresses }, { hitThreshold: Number(cfg.hit_threshold) || 0.92, reviewThreshold: Number(cfg.review_threshold) || 0.84, maxCandidates: Number(cfg.max_candidates_per_item) || 5 });\n}\nconst screenedAt = new Date().toISOString();\nconst auditCore = { screenedAt, reference: req.reference, names: req.names, addresses: req.addresses, overall: result.overall, listBuiltAt: idx ? idx.builtAt : null, listEntries: idx ? idx.entries : 0, listAddresses: idx ? idx.addressCount : 0 };\nconst auditId = sha256Hex(JSON.stringify(auditCore)).slice(0, 24);\nconst audit = { auditId, ...auditCore, nameOutcomes: result.nameResults.map(r => ({ q: r.query, status: r.status, top: r.candidates[0] ? r.candidates[0].sdnUid : null })), addressOutcomes: result.addressResults.map(r => ({ q: r.query, status: r.status, top: r.candidates[0] ? r.candidates[0].sdnUid : null })) };\ns.auditLog = Array.isArray(s.auditLog) ? s.auditLog : [];\ns.auditLog.push(audit);\nconst maxRec = Number(cfg.audit_log_max_records) || 1000;\nif (s.auditLog.length > maxRec) s.auditLog = s.auditLog.slice(-maxRec);\ns.stats = s.stats || { total: 0, hit: 0, review: 0, clear: 0, unavailable: 0 };\ns.stats.total++; s.stats[result.overall] = (s.stats[result.overall] || 0) + 1;\nconst response = {\n  ok: result.overall !== 'unavailable',\n  status: result.overall,\n  reference: req.reference,\n  names: result.nameResults,\n  addresses: result.addressResults,\n  list: { source: 'U.S. Treasury OFAC SDN list + aliases', indexBuiltAt: idx ? idx.builtAt : null, ageHours: Number.isFinite(ageH) ? Math.round(ageH * 100) / 100 : null, entries: idx ? idx.entries : 0, aliases: idx ? idx.aliasCount : 0, digitalCurrencyAddresses: idx ? idx.addressCount : 0, refreshNote: refresh.reason || null, stale: usable && ageH > (Number(cfg.cache_max_age_hours) || 12) },\n  audit: { auditId, screenedAt, recordsRetained: s.auditLog.length },\n  disclaimer: 'Screening aid only, not legal advice. Review every hit or review result against the official OFAC record before acting.'\n};\n\nconst alertNeeded = result.overall === 'hit' || result.overall === 'unavailable' || (result.overall === 'review' && cfg.alert_on_review !== false);\nconst lines = [];\nfor (const r of result.nameResults) if (r.status !== 'clear') lines.push('- name \"' + r.query + '\": ' + r.status.toUpperCase() + (r.candidates[0] ? ' -> ' + r.candidates[0].primaryName + ' (SDN ' + r.candidates[0].sdnUid + ', score ' + r.candidates[0].score + ')' : ''));\nfor (const r of result.addressResults) if (r.status !== 'clear') lines.push('- address ' + r.query + ': ' + r.status.toUpperCase() + (r.candidates[0] ? ' -> ' + r.candidates[0].primaryName + ' (SDN ' + r.candidates[0].sdnUid + ', ' + r.candidates[0].listedChain + ')' : ''));\nif (result.overall === 'unavailable') lines.push('- The OFAC list could not be loaded and no usable cached copy exists. Treat requests as NOT screened.');\nconst alertText = 'OFAC screening ' + result.overall.toUpperCase() + (req.reference ? ' | ref ' + req.reference : '') + ' | audit ' + auditId + '\\n' + lines.join('\\n');\nreturn [{ json: { response, alertNeeded, alertText, httpStatus: result.overall === 'unavailable' ? 503 : 200 } }];\n"
+      },
+      "id": "bb3d7302-8c82-40a6-9147-29ab2b195b05",
+      "name": "Screen Against SDN Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.response) }}",
+        "options": {
+          "responseCode": "={{ $json.httpStatus }}"
+        }
+      },
+      "id": "ce0d304a-58d3-4383-b391-53a86a6ce21c",
+      "name": "Return Screening Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        2200,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a1",
+              "leftValue": "={{ $json.alertNeeded }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b9207979-c622-4a3f-b3ce-c3fc5a5d54b1",
+      "name": "Alert Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "s1",
+              "leftValue": "={{ (() => { const u = String($('Screening Settings').first().json.slack_alert_webhook_url || ''); return u.startsWith('https://'); })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "244c831b-c2cb-4b3f-9842-41ae92ae1dd2",
+      "name": "Slack Alerts Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Screening Settings').first().json.slack_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Screen Against SDN Index').first().json.alertText }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "75c696ae-72ee-4fed-b08b-3fddf1707b01",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        240
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d1",
+              "leftValue": "={{ (() => { const u = String($('Screening Settings').first().json.discord_alert_webhook_url || ''); return u.startsWith('https://'); })() }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "32135cd6-21bf-4c3e-8087-e25e11c4fc53",
+      "name": "Discord Alerts Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Screening Settings').first().json.discord_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $('Screen Against SDN Index').first().json.alertText.slice(0, 1900) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "256f0f6f-73c2-4611-96c1-309d20f8e81e",
+      "name": "Send Discord Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        440
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "id": "12d87fd4-c3db-4ca4-bc7b-7110b38dcdeb",
+      "name": "No Alert Needed",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### How it works\nCrypto, payments and AI-agent teams call this webhook before paying, onboarding or releasing funds. It screens names and crypto wallet addresses against the official U.S. Treasury OFAC Specially Designated Nationals (SDN) list, including OFAC aliases and the digital-currency addresses OFAC publishes in SDN remarks (ETH, USDC, USDT, BTC, SOL, TRX and others).\n\nEach request is validated, then screened. Addresses match exactly (EVM addresses ignore case). Names are normalized and compared with every primary name and alias using token-level fuzzy matching. Every request gets an audit record with a SHA-256 hash, kept in the workflow's static data.\n\nThe webhook answers with JSON: overall status **hit**, **review**, **clear** or **unavailable**, per-item candidates with SDN IDs, programs and OFAC detail links, and the audit record. Hits, reviews and unavailable results also alert Slack and Discord.\n\n### Setup\n1. Open **Screening Settings** and review the thresholds, cache age and list URLs.\n2. To get alerts, paste a Slack incoming-webhook URL and/or a Discord channel webhook URL into **Screening Settings**. Leave a URL empty to skip that channel. Treat these URLs as secrets: clear them before exporting the workflow.\n3. Recommended: set Header Auth on **Screening Webhook** so only your systems can call it.\n4. Activate the workflow and POST JSON such as {\"names\":[\"Example Person\"],\"addresses\":[\"0x...\"],\"reference\":\"order-123\"}.\n\n### Customization\nChange hit and review thresholds, how many candidates are returned, and how many audit records are kept. Results are screening aids, not legal advice; a person should review every hit and review result. OFAC updates the SDN list frequently, so cached results are only as fresh as cache_max_age_hours. Screening covers the SDN list and its aliases; it does not cover the separate Consolidated non-SDN lists, and clear does not prove a counterparty is safe. Audit records stay in static data.",
+        "width": 520,
+        "height": 1180,
+        "color": 1
+      },
+      "id": "e5b2bfbf-f300-4ff8-be1c-fc7c856155ea",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Receive and validate\nPOST JSON with names[] and/or addresses[]. Invalid requests get HTTP 400 with an example body.",
+        "width": 900,
+        "height": 440,
+        "color": 7
+      },
+      "id": "889dffcd-218b-44f8-afce-0e44f2c58c6e",
+      "name": "Section: Receive and validate",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Keep the OFAC list fresh\nThe parsed SDN + alias index is cached in workflow static data for cache_max_age_hours, so most calls skip the ~7 MB download.",
+        "width": 480,
+        "height": 460,
+        "color": 7
+      },
+      "id": "374ffdbc-5858-488c-9dde-768400ade214",
+      "name": "Section: List cache",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        860,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Refresh from Treasury\nDownloads SDN.CSV and ALT.CSV from the official OFAC export service. A failed download falls back to a cached copy up to stale_cache_max_age_hours old.",
+        "width": 700,
+        "height": 260,
+        "color": 7
+      },
+      "id": "a43933a4-b2dc-4501-ba8d-4bb4ce5850ad",
+      "name": "Section: Download",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Screen, decide, audit\nExact address matching plus fuzzy name matching. Writes a hashed audit record. If no usable list exists the result is 'unavailable' (HTTP 503), never 'clear'.",
+        "width": 480,
+        "height": 200,
+        "color": 7
+      },
+      "id": "61f549e8-67f4-4504-a510-979286ef58d5",
+      "name": "Section: Screen and audit",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1960,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 5. Respond and alert\nThe webhook response goes back immediately. Hits, reviews and unavailable results are posted to Slack and/or Discord when an alert webhook URL is configured.",
+        "width": 700,
+        "height": 200,
+        "color": 7
+      },
+      "id": "a079ae77-4164-4fc7-b054-1bfa6b2d1b36",
+      "name": "Section: Respond and alert",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2180,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Protect this webhook: set Authentication to Header Auth before activating, otherwise anyone who finds the URL can screen through your instance.",
+        "width": 300,
+        "height": 200,
+        "color": 3
+      },
+      "id": "aadf139f-ddfe-45d4-8446-2af4421765d6",
+      "name": "Warning: protect webhook",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        560
+      ]
+    }
+  ],
+  "connections": {
+    "Screening Webhook": {
+      "main": [
+        [
+          {
+            "node": "Screening Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screening Settings": {
+      "main": [
+        [
+          {
+            "node": "Validate Screening Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Screening Request": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Check Cached SDN Index",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Invalid Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Cached SDN Index": {
+      "main": [
+        [
+          {
+            "node": "Cached List Fresh?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cached List Fresh?": {
+      "main": [
+        [
+          {
+            "node": "Screen Against SDN Index",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download OFAC SDN List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download OFAC SDN List": {
+      "main": [
+        [
+          {
+            "node": "Download OFAC Alias List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download OFAC Alias List": {
+      "main": [
+        [
+          {
+            "node": "Build SDN Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build SDN Index": {
+      "main": [
+        [
+          {
+            "node": "Screen Against SDN Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Screen Against SDN Index": {
+      "main": [
+        [
+          {
+            "node": "Return Screening Result",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alert Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Needed?": {
+      "main": [
+        [
+          {
+            "node": "Slack Alerts Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discord Alerts Configured?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Alert Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Alerts Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord Alerts Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

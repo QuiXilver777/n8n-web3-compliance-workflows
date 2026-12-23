@@ -1,0 +1,689 @@
+{
+  "name": "Watch Solana and EVM RPC health and wallet balances with spend-cap and anomaly alerts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "74f22408-3454-4dfb-a4af-fb0bd8f9e6f5",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c22dd9bf-7b7f-4217-8fbc-202a42d8317a",
+      "name": "Run Manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "w1",
+              "name": "chains_json",
+              "type": "string",
+              "value": "[\n {\n  \"name\": \"ethereum\",\n  \"type\": \"evm\",\n  \"chainId\": 1,\n  \"nativeSymbol\": \"ETH\",\n  \"rpcs\": [\n   \"https://ethereum-rpc.publicnode.com\",\n   \"https://eth.llamarpc.com\"\n  ]\n },\n {\n  \"name\": \"base\",\n  \"type\": \"evm\",\n  \"chainId\": 8453,\n  \"nativeSymbol\": \"ETH\",\n  \"rpcs\": [\n   \"https://mainnet.base.org\",\n   \"https://base-rpc.publicnode.com\"\n  ]\n },\n {\n  \"name\": \"solana\",\n  \"type\": \"solana\",\n  \"rpcs\": [\n   \"https://api.mainnet-beta.solana.com\",\n   \"https://solana-rpc.publicnode.com\"\n  ]\n }\n]"
+            },
+            {
+              "id": "w2",
+              "name": "wallets_json",
+              "type": "string",
+              "value": "[\n {\n  \"chain\": \"base\",\n  \"address\": \"YOUR_BASE_TREASURY_ADDRESS\",\n  \"label\": \"Base treasury\",\n  \"balanceDropAlertPct\": 10,\n  \"tokens\": [\n   {\n    \"symbol\": \"USDC\",\n    \"contract\": \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\n    \"decimals\": 6\n   }\n  ],\n  \"spendCap24h\": {\n   \"USDC\": 5000\n  },\n  \"minBalance\": {\n   \"ETH\": 0.005\n  }\n },\n {\n  \"chain\": \"ethereum\",\n  \"address\": \"YOUR_ETHEREUM_HOT_WALLET\",\n  \"label\": \"Ethereum hot wallet\",\n  \"tokens\": []\n },\n {\n  \"chain\": \"solana\",\n  \"address\": \"YOUR_SOLANA_TREASURY_ADDRESS\",\n  \"label\": \"Solana treasury\",\n  \"tokens\": [\n   {\n    \"symbol\": \"USDC\",\n    \"mint\": \"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v\",\n    \"decimals\": 6\n   }\n  ],\n  \"spendCap24h\": {\n   \"USDC\": 5000\n  }\n }\n]"
+            },
+            {
+              "id": "w3",
+              "name": "balance_drop_alert_pct",
+              "type": "number",
+              "value": 20
+            },
+            {
+              "id": "w4",
+              "name": "evm_outgoing_tx_burst",
+              "type": "number",
+              "value": 10
+            },
+            {
+              "id": "w5",
+              "name": "solana_signature_burst",
+              "type": "number",
+              "value": 25
+            },
+            {
+              "id": "w6",
+              "name": "slow_rpc_ms",
+              "type": "number",
+              "value": 3000
+            },
+            {
+              "id": "w7",
+              "name": "max_head_age_seconds",
+              "type": "number",
+              "value": 300
+            },
+            {
+              "id": "w8",
+              "name": "stalled_after_seconds",
+              "type": "number",
+              "value": 600
+            },
+            {
+              "id": "w9",
+              "name": "rpc_timeout_ms",
+              "type": "number",
+              "value": 10000
+            },
+            {
+              "id": "w10",
+              "name": "realert_after_minutes",
+              "type": "number",
+              "value": 120
+            },
+            {
+              "id": "w11",
+              "name": "send_recovery_notice",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "w12",
+              "name": "slack_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "w13",
+              "name": "discord_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "w14",
+              "name": "generic_alert_webhook_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "w15",
+              "name": "telegram_chat_id",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "37c07c3d-be99-458e-a2ba-6aa882347a48",
+      "name": "Watchdog Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// ---------- watchdog helpers (run inside n8n Code nodes; uses this.helpers.httpRequest) ----------\nasync function rpcCall(ctx, url, method, params, timeoutMs) {\n  const t0 = Date.now();\n  try {\n    const res = await ctx.helpers.httpRequest({ method: 'POST', url, body: { jsonrpc: '2.0', id: 1, method, params: params || [] }, json: true, timeout: timeoutMs || 10000 });\n    if (res && res.error) return { ok: false, error: String(res.error.message || JSON.stringify(res.error)).slice(0, 160), latencyMs: Date.now() - t0 };\n    return { ok: true, result: res ? res.result : undefined, latencyMs: Date.now() - t0 };\n  } catch (e) {\n    return { ok: false, error: String(e && e.message ? e.message : e).slice(0, 160), latencyMs: Date.now() - t0 };\n  }\n}\nconst hexToNum = h => (typeof h === 'string' ? parseInt(h, 16) : Number(h));\nconst hexToBig = h => BigInt(typeof h === 'string' ? h : String(h));\nfunction units(big, decimals) { const neg = big < 0n; if (neg) big = -big; const base = 10n ** BigInt(decimals); const whole = big / base; const frac = (big % base).toString().padStart(decimals, '0').slice(0, 6).replace(/0+$/, ''); return (neg ? '-' : '') + whole.toString() + (frac ? '.' + frac : ''); }\nfunction isPlaceholder(v) { return v == null || String(v).trim() === '' || /YOUR_|REPLACE|EXAMPLE_|<.*>/i.test(String(v)); }\nfunction pctDrop(prev, cur) { if (prev <= 0n) return 0; if (cur >= prev) return 0; return Number(((prev - cur) * 100000n) / prev) / 1000; }\n\n// Check one chain's RPC endpoints in priority order. Returns health + failover info.\nasync function checkChain(ctx, chain, cfg, state) {\n  const endpoints = [];\n  let active = null; let head = null;\n  for (let i = 0; i < chain.rpcs.length; i++) {\n    const url = chain.rpcs[i];\n    if (isPlaceholder(url)) { endpoints.push({ url, status: 'placeholder' }); continue; }\n    let r;\n    if (chain.type === 'solana') {\n      const h = await rpcCall(ctx, url, 'getHealth', [], cfg.rpcTimeoutMs);\n      const s = h.ok ? await rpcCall(ctx, url, 'getSlot', [{ commitment: 'confirmed' }], cfg.rpcTimeoutMs) : h;\n      r = { ok: h.ok && s.ok && h.result === 'ok', error: h.ok ? (s.ok ? (h.result === 'ok' ? null : 'getHealth=' + h.result) : s.error) : h.error, latencyMs: h.latencyMs + (s.latencyMs || 0), slot: s.ok ? s.result : null };\n    } else {\n      const b = await rpcCall(ctx, url, 'eth_blockNumber', [], cfg.rpcTimeoutMs);\n      const c = b.ok && chain.chainId ? await rpcCall(ctx, url, 'eth_chainId', [], cfg.rpcTimeoutMs) : { ok: true };\n      const wrongChain = c.ok && chain.chainId && c.result && hexToNum(c.result) !== Number(chain.chainId);\n      r = { ok: b.ok && c.ok && !wrongChain, error: !b.ok ? b.error : !c.ok ? c.error : wrongChain ? 'wrong chainId ' + hexToNum(c.result) + ' (expected ' + chain.chainId + ')' : null, latencyMs: b.latencyMs, block: b.ok ? hexToNum(b.result) : null };\n    }\n    endpoints.push({ url, status: r.ok ? 'ok' : 'down', latencyMs: r.latencyMs, error: r.error || undefined });\n    if (r.ok && !active) { active = { url, index: i, latencyMs: r.latencyMs }; head = chain.type === 'solana' ? r.slot : r.block; }\n  }\n  const prev = state.chains[chain.name] || {};\n  const now = Date.now();\n  const issues = [];\n  const out = { chain: chain.name, type: chain.type, endpoints, activeRpc: active ? active.url : null, head, headAgeSeconds: null, failover: false };\n  if (!active) {\n    issues.push({ severity: 'critical', kind: 'rpc_all_down', chain: chain.name, message: 'All RPC endpoints for ' + chain.name + ' failed: ' + endpoints.map(e => e.url + ' (' + (e.error || e.status) + ')').join('; ') });\n    out.status = 'down';\n  } else {\n    out.status = active.index === 0 ? 'ok' : 'degraded';\n    if (active.index > 0) { out.failover = true; issues.push({ severity: 'warning', kind: 'rpc_failover', chain: chain.name, message: chain.name + ' primary RPC failed; using fallback #' + (active.index + 1) + ' ' + active.url }); }\n    const slow = endpoints.find(e => e.status === 'ok' && e.latencyMs > cfg.slowRpcMs);\n    if (active.latencyMs > cfg.slowRpcMs) issues.push({ severity: 'warning', kind: 'rpc_slow', chain: chain.name, message: chain.name + ' active RPC latency ' + active.latencyMs + ' ms exceeds ' + cfg.slowRpcMs + ' ms' });\n    // stalled head detection\n    if (prev.head != null && head != null && head <= prev.head && prev.headSeenAt && (now - prev.headSeenAt) / 1000 > cfg.stalledAfterSeconds) {\n      issues.push({ severity: 'critical', kind: 'chain_stalled', chain: chain.name, message: chain.name + ' head has not advanced past ' + prev.head + ' for ' + Math.round((now - prev.headSeenAt) / 1000) + ' s' });\n      out.status = 'stalled';\n    }\n    if (chain.type !== 'solana') {\n      const blk = await rpcCall(ctx, active.url, 'eth_getBlockByNumber', ['latest', false], cfg.rpcTimeoutMs);\n      if (blk.ok && blk.result && blk.result.timestamp) { out.headAgeSeconds = Math.round(now / 1000 - hexToNum(blk.result.timestamp)); if (out.headAgeSeconds > cfg.maxHeadAgeSeconds) issues.push({ severity: 'critical', kind: 'chain_stalled', chain: chain.name, message: chain.name + ' latest block is ' + out.headAgeSeconds + ' s old (limit ' + cfg.maxHeadAgeSeconds + ' s)' }); }\n    }\n    const headSeenAt = prev.head != null && head != null && head <= prev.head ? prev.headSeenAt : now;\n    state.chains[chain.name] = { head, headSeenAt, activeIndex: active.index };\n  }\n  if (!active) state.chains[chain.name] = { ...(prev || {}), activeIndex: -1 };\n  return { report: out, issues, active };\n}\n\n// ---------- wallet checks ----------\nfunction padAddr(a) { return String(a).toLowerCase().replace(/^0x/, '').padStart(64, '0'); }\nasync function readWallet(ctx, w, chain, rpc, cfg) {\n  const out = { balances: {}, nonce: null, recent: null, errors: [] };\n  if (chain.type === 'solana') {\n    const b = await rpcCall(ctx, rpc, 'getBalance', [w.address, { commitment: 'confirmed' }], cfg.rpcTimeoutMs);\n    if (b.ok) out.balances.SOL = BigInt(b.result.value); else out.errors.push('getBalance: ' + b.error);\n    for (const t of w.tokens || []) {\n      const r = await rpcCall(ctx, rpc, 'getTokenAccountsByOwner', [w.address, { mint: t.mint }, { encoding: 'jsonParsed', commitment: 'confirmed' }], cfg.rpcTimeoutMs);\n      if (r.ok) { let sum = 0n; for (const acc of r.result.value || []) sum += BigInt(acc.account.data.parsed.info.tokenAmount.amount); out.balances[t.symbol] = sum; out['dec_' + t.symbol] = t.decimals; }\n      else out.errors.push('token ' + t.symbol + ': ' + r.error);\n    }\n    const sigs = await rpcCall(ctx, rpc, 'getSignaturesForAddress', [w.address, { limit: 50 }], cfg.rpcTimeoutMs);\n    if (sigs.ok) out.recent = (sigs.result || []).map(s => ({ id: s.signature, time: s.blockTime, err: !!s.err }));\n  } else {\n    const b = await rpcCall(ctx, rpc, 'eth_getBalance', [w.address, 'latest'], cfg.rpcTimeoutMs);\n    if (b.ok) out.balances[chain.nativeSymbol || 'ETH'] = hexToBig(b.result); else out.errors.push('eth_getBalance: ' + b.error);\n    const n = await rpcCall(ctx, rpc, 'eth_getTransactionCount', [w.address, 'latest'], cfg.rpcTimeoutMs);\n    if (n.ok) out.nonce = hexToNum(n.result); else out.errors.push('eth_getTransactionCount: ' + n.error);\n    for (const t of w.tokens || []) {\n      const r = await rpcCall(ctx, rpc, 'eth_call', [{ to: t.contract, data: '0x70a08231' + padAddr(w.address) }, 'latest'], cfg.rpcTimeoutMs);\n      if (r.ok && typeof r.result === 'string' && r.result !== '0x') { out.balances[t.symbol] = hexToBig(r.result); out['dec_' + t.symbol] = t.decimals; }\n      else out.errors.push('token ' + t.symbol + ': ' + (r.error || 'empty result'));\n    }\n  }\n  return out;\n}\nfunction nativeDecimals(chain) { return chain.type === 'solana' ? 9 : 18; }\nasync function checkWallet(ctx, w, chain, active, cfg, state, now) {\n  const key = chain.name + ':' + w.address;\n  const label = w.label || w.address;\n  const issues = [];\n  const rep = { label, chain: chain.name, address: w.address, balances: {}, changes: [], recentActivity: null, status: 'ok' };\n  if (isPlaceholder(w.address)) { rep.status = 'placeholder'; rep.note = 'Replace the placeholder address in Watchdog Settings.'; return { rep, issues }; }\n  if (!active) { rep.status = 'unknown'; rep.note = 'Chain RPCs unavailable; wallet not checked.'; return { rep, issues }; }\n  const cur = await readWallet(ctx, w, chain, active.url, cfg);\n  if (cur.errors.length) issues.push({ severity: 'warning', kind: 'wallet_read_error', chain: chain.name, wallet: label, message: label + ' on ' + chain.name + ': ' + cur.errors.join('; ') });\n  const prev = state.wallets[key];\n  const next = { balances: {}, nonce: cur.nonce, lastSig: cur.recent && cur.recent[0] ? cur.recent[0].id : null, spend: prev && prev.spend ? prev.spend : [], checkedAt: now };\n  const dropPct = Number(w.balanceDropAlertPct ?? cfg.balanceDropAlertPct);\n  for (const [sym, val] of Object.entries(cur.balances)) {\n    const dec = sym === (chain.nativeSymbol || 'ETH') || sym === 'SOL' ? nativeDecimals(chain) : (cur['dec_' + sym] ?? 6);\n    rep.balances[sym] = units(val, dec);\n    next.balances[sym] = val.toString();\n    if (prev && prev.balances && prev.balances[sym] != null) {\n      const p = BigInt(prev.balances[sym]);\n      const drop = pctDrop(p, val);\n      const change = { asset: sym, previous: units(p, dec), current: units(val, dec), dropPct: Math.round(drop * 100) / 100 };\n      rep.changes.push(change);\n      if (drop >= dropPct && p > 0n) issues.push({ severity: drop >= dropPct * 2 ? 'critical' : 'warning', kind: 'balance_drop', chain: chain.name, wallet: label, message: label + ' ' + sym + ' balance on ' + chain.name + ' dropped ' + change.dropPct + '% (' + change.previous + ' -> ' + change.current + ') since last check' });\n      if (val < p) next.spend.push({ t: now, sym, amount: units(p - val, dec), raw: (p - val).toString(), dec });\n    }\n    const minBal = w.minBalance && w.minBalance[sym] != null ? Number(w.minBalance[sym]) : null;\n    if (minBal != null && Number(units(val, dec)) < minBal) issues.push({ severity: 'warning', kind: 'balance_below_min', chain: chain.name, wallet: label, message: label + ' ' + sym + ' balance ' + units(val, dec) + ' is below minimum ' + minBal });\n  }\n  // EVM outgoing transaction count burst\n  if (cur.nonce != null && prev && prev.nonce != null) {\n    const d = cur.nonce - prev.nonce; rep.outgoingTxSinceLastCheck = d;\n    if (d >= cfg.evmOutgoingTxBurst) issues.push({ severity: 'warning', kind: 'tx_burst', chain: chain.name, wallet: label, message: label + ' sent ' + d + ' transactions on ' + chain.name + ' since last check (burst limit ' + cfg.evmOutgoingTxBurst + ')' });\n  }\n  // Solana recent signature burst\n  if (cur.recent) {\n    let newSigs = cur.recent;\n    if (prev && prev.lastSig) { const i = cur.recent.findIndex(s => s.id === prev.lastSig); newSigs = i >= 0 ? cur.recent.slice(0, i) : cur.recent; }\n    else newSigs = [];\n    rep.recentActivity = { newSignaturesSinceLastCheck: newSigs.length, failed: newSigs.filter(s => s.err).length };\n    if (newSigs.length >= cfg.solanaSignatureBurst) issues.push({ severity: 'warning', kind: 'tx_burst', chain: chain.name, wallet: label, message: label + ' has ' + newSigs.length + ' new Solana transactions since last check (burst limit ' + cfg.solanaSignatureBurst + ')' });\n  }\n  // Rolling 24h outflow vs spend cap (per asset)\n  const dayAgo = now - 24 * 36e5;\n  next.spend = next.spend.filter(s => s.t >= dayAgo).slice(-500);\n  const caps = w.spendCap24h || {};\n  const outflow = {};\n  for (const s of next.spend) outflow[s.sym] = (outflow[s.sym] || 0) + Number(s.amount);\n  rep.outflow24h = outflow;\n  for (const [sym, cap] of Object.entries(caps)) if ((outflow[sym] || 0) > Number(cap)) issues.push({ severity: 'critical', kind: 'spend_cap_exceeded', chain: chain.name, wallet: label, message: label + ' spent ' + (Math.round(outflow[sym] * 1e6) / 1e6) + ' ' + sym + ' on ' + chain.name + ' in the last 24h, above the cap of ' + cap });\n  if (!prev) rep.note = 'First observation: baseline saved, change detection starts next run.';\n  state.wallets[key] = next;\n  if (issues.some(i => i.severity === 'critical')) rep.status = 'critical'; else if (issues.length) rep.status = 'warning';\n  return { rep, issues };\n}\nfunction alertDecision(state, issues, cfg, now) {\n  // Send an alert when the set of active issues changes, or when the same issues persist past realertAfterMinutes.\n  const fp = issues.map(i => [i.kind, i.chain, i.wallet || '', i.severity].join('|')).sort().join(';');\n  const prevFp = state.alertFingerprint || '';\n  let send = false; let kind = null;\n  if (issues.length) {\n    if (fp !== prevFp) { send = true; kind = 'new_or_changed'; }\n    else if (state.lastAlertAt && (now - state.lastAlertAt) / 60000 >= cfg.realertAfterMinutes) { send = true; kind = 'still_open'; }\n  } else if (prevFp && cfg.sendRecoveryNotice) { send = true; kind = 'recovered'; }\n  if (send) state.lastAlertAt = now;\n  state.alertFingerprint = fp;\n  return { send, kind };\n}\n\nconst s = $getWorkflowStaticData('global');\nconst st = $('Watchdog Settings').first().json;\nconst cfg = {\n  balanceDropAlertPct: Number(st.balance_drop_alert_pct) || 20,\n  evmOutgoingTxBurst: Number(st.evm_outgoing_tx_burst) || 10,\n  solanaSignatureBurst: Number(st.solana_signature_burst) || 25,\n  slowRpcMs: Number(st.slow_rpc_ms) || 3000,\n  maxHeadAgeSeconds: Number(st.max_head_age_seconds) || 300,\n  stalledAfterSeconds: Number(st.stalled_after_seconds) || 600,\n  rpcTimeoutMs: Number(st.rpc_timeout_ms) || 10000,\n  realertAfterMinutes: Number(st.realert_after_minutes) || 120,\n  sendRecoveryNotice: st.send_recovery_notice !== false,\n};\nlet chains, wallets;\ntry { chains = JSON.parse(st.chains_json); wallets = JSON.parse(st.wallets_json || '[]'); } catch (e) { throw new Error('Watchdog Settings: chains_json or wallets_json is not valid JSON: ' + e.message); }\ns.chains = s.chains || {}; s.wallets = s.wallets || {};\nconst now = Date.now();\nconst issues = []; const chainReports = []; const walletReports = []; const activeByChain = {};\nfor (const chain of chains) {\n  const r = await checkChain(this, chain, cfg, s);\n  chainReports.push(r.report); issues.push(...r.issues); activeByChain[chain.name] = { chain, active: r.active };\n}\nfor (const w of wallets) {\n  const entry = activeByChain[w.chain];\n  if (!entry) { walletReports.push({ label: w.label || w.address, chain: w.chain, address: w.address, status: 'config_error', note: 'No chain named ' + w.chain + ' in chains_json.' }); issues.push({ severity: 'warning', kind: 'config_error', chain: w.chain, wallet: w.label, message: 'Wallet ' + (w.label || w.address) + ' references unknown chain ' + w.chain }); continue; }\n  const r = await checkWallet(this, w, entry.chain, entry.active, cfg, s, now);\n  walletReports.push(r.rep); issues.push(...r.issues);\n}\nconst decision = alertDecision(s, issues, cfg, now);\ns.runs = (s.runs || 0) + 1;\ns.lastReport = { at: new Date(now).toISOString(), issues: issues.length, critical: issues.filter(i => i.severity === 'critical').length };\nconst overall = issues.some(i => i.severity === 'critical') ? 'critical' : issues.length ? 'warning' : 'ok';\nconst placeholders = walletReports.filter(w => w.status === 'placeholder').length;\nconst lines = issues.map(i => '- [' + i.severity.toUpperCase() + '] ' + i.message);\nconst title = decision.kind === 'recovered' ? 'Watchdog RECOVERED: all checks OK' : 'Watchdog ' + overall.toUpperCase() + (decision.kind === 'still_open' ? ' (still open)' : '') + ': ' + issues.length + ' issue(s)';\nconst alertText = title + '\\n' + (lines.length ? lines.join('\\n') : '- RPC endpoints and wallets are healthy.') + '\\nChecked ' + new Date(now).toISOString();\nconst report = { checkedAt: new Date(now).toISOString(), run: s.runs, overall, issueCount: issues.length, issues, chains: chainReports, wallets: walletReports, placeholdersToReplace: placeholders, alert: { sent: decision.send, reason: decision.kind } };\nreturn [{ json: { report, alertText, sendAlert: decision.send, overall } }];\n"
+      },
+      "id": "afc96e31-a8d5-441b-8496-24ba52228b59",
+      "name": "Check RPCs And Wallets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "r1",
+              "name": "report",
+              "type": "object",
+              "value": "={{ $json.report }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "95f1d7df-208d-415c-8794-d743a9e46152",
+      "name": "Health Report",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        720,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a1",
+              "leftValue": "={{ $json.sendAlert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "855dde1d-2398-4f54-a2c0-37ab8827ddd9",
+      "name": "Should Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        720,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "s1",
+              "leftValue": "={{ String($('Watchdog Settings').first().json.slack_alert_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2d450597-0d92-42a6-8184-cd8466be3709",
+      "name": "Slack Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d1",
+              "leftValue": "={{ String($('Watchdog Settings').first().json.discord_alert_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2215f838-ead3-44e2-97d7-b1f5045cc7e8",
+      "name": "Discord Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "g1",
+              "leftValue": "={{ String($('Watchdog Settings').first().json.generic_alert_webhook_url || '').startsWith('https://') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8ec97dbe-3fb3-4e7a-ac54-ea8dbbeab667",
+      "name": "Generic Webhook Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "t1",
+              "leftValue": "={{ String($('Watchdog Settings').first().json.telegram_chat_id || '').length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0d69f5d0-5997-4b11-80bc-2c1b2e4bc5ea",
+      "name": "Telegram Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Watchdog Settings').first().json.slack_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Check RPCs And Wallets').first().json.alertText }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "b7fa3f42-894c-4428-9088-a9cc51f093a8",
+      "name": "Send Slack Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        280
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Watchdog Settings').first().json.discord_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $('Check RPCs And Wallets').first().json.alertText.slice(0, 1900) }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "bcd4af34-2f7f-4f4b-9a5a-2a4df13d4ff5",
+      "name": "Send Discord Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        440
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Watchdog Settings').first().json.generic_alert_webhook_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: $('Check RPCs And Wallets').first().json.alertText, report: $('Check RPCs And Wallets').first().json.report }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "217da4a0-1f5c-407b-b58e-f5f04bc2ab55",
+      "name": "Send Generic Webhook Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1200,
+        600
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Watchdog Settings').first().json.telegram_chat_id }}",
+        "text": "={{ $('Check RPCs And Wallets').first().json.alertText }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "8d2a1fba-ffd6-4b17-b4fa-87811d610612",
+      "name": "Send Telegram Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1200,
+        760
+      ],
+      "onError": "continueRegularOutput",
+      "disabled": true
+    },
+    {
+      "parameters": {},
+      "id": "9678f229-6f9c-49d2-ab85-037dd22b7bc1",
+      "name": "No Alert This Run",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        940
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### How it works\nOps teams running treasuries, payout bots or AI agents on Solana and EVM chains use this watchdog to catch RPC outages and wallet anomalies before they cost money. Every 15 minutes (and whenever you run it manually) it checks each configured chain's RPC endpoints in priority order, detects failovers, slow endpoints, wrong chain IDs and stalled chains, and reads every watched wallet's native and token balances.\n\nIt compares balances with the previous run stored in workflow static data, and flags balance drops above a percentage, balances under a minimum, bursts of outgoing transactions, and 24-hour outflow above a spend cap. The first run only saves a baseline.\n\nIt outputs a JSON health report. When the set of problems changes, persists past the re-alert interval, or clears, it posts to Slack, Discord, Telegram and a generic webhook, whichever you configure. Unchanged problems are not re-sent every run.\n\n### Setup\n1. In **Watchdog Settings**, edit chains_json (RPC URLs in priority order) and wallets_json (addresses, labels, tokens, thresholds). Replace every YOUR_ placeholder.\n2. Add alert destinations in the same node: Slack or Discord webhook URLs, a generic alert URL, and for Telegram a chat ID plus Telegram credentials on **Send Telegram Alert**.\n3. Run **Run Manually** once to save the baseline, then activate the workflow.\n\n### Customization\nAdjust the schedule, drop percentage, burst limits, stalled thresholds and re-alert interval. Public RPCs are rate limited; use your own provider endpoints for production. This is monitoring, not custody: it never signs or sends transactions.",
+        "width": 520,
+        "height": 1240,
+        "color": 1
+      },
+      "id": "88f08363-74b6-4fa3-9847-e22f2ab12397",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Triggers\nRuns every 15 minutes once active, or on demand with Run Manually.",
+        "width": 220,
+        "height": 480,
+        "color": 7
+      },
+      "id": "be93e042-fae7-45fb-96d6-f058961c8c03",
+      "name": "Section: Triggers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Settings\nChains, RPC priority lists, wallets, thresholds and alert destinations live here.",
+        "width": 240,
+        "height": 220,
+        "color": 7
+      },
+      "id": "b8b2e34d-24c7-431e-931e-c860786ed5bf",
+      "name": "Section: Settings",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Check RPCs and wallets\nRPC health and failover, stalled heads, balances, drops, outgoing-tx bursts and 24h spend caps. Baselines and alert state persist in workflow static data.",
+        "width": 240,
+        "height": 180,
+        "color": 7
+      },
+      "id": "cf334b39-0b30-42ae-8005-b31227f4c672",
+      "name": "Section: Checks",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        460,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Health report\nStructured JSON for logs, dashboards or a downstream node.",
+        "width": 240,
+        "height": 120,
+        "color": 7
+      },
+      "id": "99d4b036-7386-4c27-a7cd-0d0e2beb86ae",
+      "name": "Section: Report",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 5. Alert only on change\nAlerts fire when issues appear, change, persist past realert_after_minutes, or clear. Each channel is skipped unless configured.",
+        "width": 520,
+        "height": 200,
+        "color": 7
+      },
+      "id": "2b5c04c0-3c3c-4fd5-ae08-dbf4320615f5",
+      "name": "Section: Alerts",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        940,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Telegram is disabled by default. Enable this node and connect Telegram credentials, then set telegram_chat_id in Watchdog Settings.",
+        "width": 300,
+        "height": 160,
+        "color": 3
+      },
+      "id": "14debf4b-809d-4012-a28f-735370b209cb",
+      "name": "Warning: telegram",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        860
+      ]
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Watchdog Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Manually": {
+      "main": [
+        [
+          {
+            "node": "Watchdog Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Watchdog Settings": {
+      "main": [
+        [
+          {
+            "node": "Check RPCs And Wallets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check RPCs And Wallets": {
+      "main": [
+        [
+          {
+            "node": "Health Report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Should Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Alert?": {
+      "main": [
+        [
+          {
+            "node": "Slack Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Discord Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generic Webhook Configured?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram Configured?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Alert This Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generic Webhook Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Generic Webhook Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Configured?": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
